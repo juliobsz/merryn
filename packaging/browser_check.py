@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import http.server
+import os
 import sqlite3
 import subprocess
 import sys
@@ -48,7 +49,17 @@ def browse(firefox, folder, control):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            client = browser.start()
+            environment = os.environ.copy()
+            if sys.platform == 'win32':
+                for key in ('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME'):
+                    native = environment.pop('M43_FIREFOX_' + key, None)
+                    if native:
+                        environment[key] = native
+            try:
+                client = browser.start(environment=environment)
+            except Exception:
+                print('Firefox startup:', trust._sanitize_subprocess_error(browser.stderr_tail()), flush=True)
+                raise
             pac = ('function FindProxyForURL(url,host){return '
                    '(host==="127.0.0.1" || host==="app.m32.test") ? '
                    f'"PROXY {proxy}" : "DIRECT";}}')

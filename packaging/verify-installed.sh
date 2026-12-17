@@ -44,6 +44,11 @@ profile="$base/profile"
 work="$base/work"
 projects="$base/projects"
 mkdir -p "$profile" "$work" "$projects"
+if [ "$platform" = windows ]; then
+  export M43_FIREFOX_USERPROFILE="$USERPROFILE" M43_FIREFOX_APPDATA="$APPDATA"
+  export M43_FIREFOX_LOCALAPPDATA="$LOCALAPPDATA" M43_FIREFOX_HOME="$HOME"
+  mkdir -p "$profile/AppData/Roaming" "$profile/AppData/Local"
+fi
 export HOME="$profile"
 export XDG_CONFIG_HOME="$profile/.config" XDG_DATA_HOME="$profile/.local/share"
 export XDG_CACHE_HOME="$profile/.cache" XDG_STATE_HOME="$profile/.local/state"
