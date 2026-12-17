@@ -209,6 +209,16 @@ check inspect --smoke-launch $mem --create "$p_https" --smoke-inspect -- \
   'inspect: check: diagnostics carry no payload, secret header or key material' \
   'inspect: Stop released '
 
+if [ "${M43_BROWSER_CHECK:-0}" = 1 ]; then
+  browser=("$py" -I -B "$here/browser_check.py" "$exe")
+  if [ -n "${M43_FIREFOX:-}" ]; then browser+=(--firefox "$M43_FIREFOX"); fi
+  if [ "$platform" = linux ]; then
+    browser=(xvfb-run -a -s "-screen 0 1920x1080x24" "${browser[@]}")
+  fi
+  "${browser[@]}" 2>&1 | tee "$logs/browser.log" || fail "browser verification failed"
+  record check_browser passed
+fi
+
 # 7. Remove the install, reinstall elsewhere, reopen the same evidence.
 rm -rf "$base/install-1"
 [ ! -e "$exe" ] || fail "uninstall left the binary"

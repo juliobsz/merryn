@@ -56,10 +56,18 @@ where
     let mut smoke_trust_keep_creds = false;
     let mut smoke_trust_store = SmokeTrustStore::PlatformDefault;
     let mut smoke_row = 0;
+    let mut browser_dir = None;
+    let mut browser_conflict = false;
     let mut project = None;
     let mut args = args.into_iter().map(Into::into);
     while let Some(arg) = args.next() {
         let flag = arg.to_string_lossy().into_owned();
+        if !matches!(
+            flag.as_str(),
+            "--create" | "--smoke-launch" | "--smoke-external-browser" | "--smoke-trust-memory"
+        ) {
+            browser_conflict = true;
+        }
         match flag.as_str() {
             "--smoke-launch" => smoke_launch = true,
             "--smoke-capture" => {
@@ -73,6 +81,16 @@ where
             "--smoke-inspect" => {
                 smoke_launch = true;
                 smoke_capture = crate::app::CaptureSmoke::Inspect;
+            }
+            "--smoke-external-browser" => {
+                smoke_launch = true;
+                let dir = args
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.to_string_lossy().starts_with("--"))
+                    .ok_or("--smoke-external-browser requires a new directory")?;
+                if browser_dir.replace(PathBuf::from(dir)).is_some() {
+                    return Err("duplicate browser smoke".into());
+                }
             }
             "--smoke-trust" => {
                 smoke_launch = true;
@@ -132,6 +150,13 @@ where
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    if let Some(dir) = browser_dir {
+        if browser_conflict || !matches!(project, Some(StartupProject::Create(_))) {
+            return Err("browser smoke requires --create and no other smoke mode".into());
+        }
+        smoke_capture = crate::app::CaptureSmoke::ExternalBrowser(dir);
+        smoke_trust_store = SmokeTrustStore::Memory;
+    }
     let smoke_trust = match smoke_trust_mode {
         None => crate::app::trust::TrustSmoke::Off,
         Some("full") => crate::app::trust::TrustSmoke::Full {
@@ -180,6 +205,8 @@ fn usage() -> &'static str {
      --smoke-trust-memory      Use an in-memory credential store for smoke testing.\n  \
      --smoke-trust-keep-creds  Keep the active smoke credential entry for a follow-up reopen check.\n  \
      --smoke-row <n>           History row (0 = newest) the smoke launch selects.\n  \
+     --smoke-external-browser <new-dir>  With --create, publish ready and ca.der in a new directory,\n                            \
+     wait up to 180 seconds for done, then check fixture requests. Uses memory-only credentials.\n  \
      -h, --help                Print this help message."
 }
 
@@ -280,6 +307,27 @@ mod tests {
     use super::{LaunchAction, SmokeTrustStore, StartupProject, parse_args};
     use crate::app::trust::TrustSmoke;
     use std::path::PathBuf;
+
+    #[test]
+    fn browser_smoke_requires_an_isolated_new_project() {
+        let flag = "--smoke-external-browser";
+        assert!(matches!(
+            parse_args([flag, "control", "--create", "test.wbproj"]),
+            Ok(LaunchAction::Run {
+                smoke_capture: crate::app::CaptureSmoke::ExternalBrowser(dir),
+                smoke_trust_store: SmokeTrustStore::Memory,
+                smoke_launch: true,
+                ..
+            }) if dir == std::path::Path::new("control")
+        ));
+        assert!(parse_args([flag]).is_err());
+        assert!(parse_args([flag, "dir"]).is_err());
+        assert!(parse_args([flag, "dir", "--open", "existing"]).is_err());
+        for conflict in ["--smoke-inspect", "--smoke-trust", "--smoke-capture"] {
+            assert!(parse_args([flag, "dir", "--create", "new", conflict]).is_err());
+            assert!(parse_args([conflict, flag, "dir", "--create", "new"]).is_err());
+        }
+    }
 
     #[test]
     fn parse_args_defaults_to_interactive_run() {

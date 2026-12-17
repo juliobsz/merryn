@@ -16,8 +16,8 @@
 //!
 //! Output lines carry statuses, sizes, categories and booleans only.
 
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{AsyncApp, WeakEntity};
 use workbench_core::browse::{BodyPane, DetailPane};
@@ -54,6 +54,7 @@ fn fill_and_start(
 
 pub(super) async fn smoke_inspect(
     view: WeakEntity<WorkbenchView>,
+    browser_dir: Option<PathBuf>,
     cx: &mut AsyncApp,
 ) -> (Vec<String>, bool) {
     let limit = Duration::from_secs(15);
@@ -70,9 +71,16 @@ pub(super) async fn smoke_inspect(
     }) else {
         fail!("no open project");
     };
-    let work_dir = project_path
-        .parent()
-        .map_or_else(std::env::temp_dir, Path::to_path_buf);
+    let work_dir = if let Some(dir) = &browser_dir {
+        if std::fs::create_dir(dir).is_err() {
+            fail!("browser smoke needs a new control directory");
+        }
+        dir.clone()
+    } else {
+        project_path
+            .parent()
+            .map_or_else(std::env::temp_dir, Path::to_path_buf)
+    };
 
     // 1. Project CA through the Trust action.
     let _ = view.update(cx, |this, cx| this.create_project_ca(cx));
@@ -148,6 +156,74 @@ pub(super) async fn smoke_inspect(
     lines.push(format!(
         "inspect: listening on http://{listener}; indicator: {indicator}"
     ));
+
+    if let Some(dir) = browser_dir {
+        let published = std::fs::write(dir.join("ca.der"), &identity.certificate_der)
+            .and_then(|_| std::fs::write(dir.join("pending"), listener.to_string()))
+            .and_then(|_| std::fs::rename(dir.join("pending"), dir.join("ready")));
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let done = dir.join("done");
+        while published.is_ok() && Instant::now() < deadline && !done.is_file() {
+            if !view
+                .read_with(cx, |this, _| this.core.listener_state().is_listening())
+                .unwrap_or(false)
+            {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+        let completed = published.is_ok() && done.is_file();
+        let _ = view.update(cx, |this, cx| this.stop_capture(cx));
+        if !wait_until(&view, cx, limit, |this| {
+            this.core.listener_state().is_stopped()
+        })
+        .await
+        {
+            fail!("browser listener did not stop");
+        }
+        if !completed {
+            fail!("browser handshake failed or timed out");
+        }
+        let saved = view.update(cx, |this, _| {
+            if this.core.listener_error().is_some() {
+                return None;
+            }
+            let rows = this
+                .core
+                .list_exchanges(ListOrder::Ascending, None, None)
+                .ok()?;
+            let project = this.core.project_info()?.id.clone();
+            for path in ["/m43/http", "/m43/https"] {
+                let row = rows.iter().find(|row| {
+                    row.path == path
+                        && row.method == "GET"
+                        && row.status_code == Some(200)
+                        && row.state == ExchangeState::Complete
+                        && if path == "/m43/https" {
+                            row.authority == SMOKE_HOST_PORT
+                        } else {
+                            row.authority.starts_with("127.0.0.1:")
+                        }
+                })?;
+                let annotation = workbench_core::Annotation {
+                    color: None,
+                    note: format!("fixture {path}"),
+                };
+                this.core
+                    .save_annotation(&project, row.id, annotation)
+                    .ok()?
+                    .stored?;
+            }
+            Some(())
+        });
+        if !matches!(saved, Ok(Some(()))) {
+            fail!("browser capture or annotation verification failed");
+        }
+        lines.push("browser: both fixture GETs complete and annotated".into());
+        return (lines, true);
+    }
 
     // 3 + 4. Explicitly proxied client: the selected host, then an unselected one.
     let project_ca_der = identity.certificate_der.clone();

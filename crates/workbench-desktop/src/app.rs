@@ -237,7 +237,7 @@ pub struct WorkbenchView {
 }
 
 /// Capture smoke run by a `--smoke-launch` with a project.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CaptureSmoke {
     /// Browse the stored history only.
     #[default]
@@ -248,6 +248,7 @@ pub enum CaptureSmoke {
     Interrupt,
     /// `--smoke-inspect`: inspect an explicitly selected local HTTPS host (M3.2).
     Inspect,
+    ExternalBrowser(PathBuf),
 }
 
 impl WorkbenchView {
@@ -1118,7 +1119,7 @@ impl Render for WorkbenchView {
                                     .read_with(cx, |this, _| {
                                         this.core.project_info().map(|_| {
                                             (
-                                                this.smoke_capture,
+                                                this.smoke_capture.clone(),
                                                 this.smoke_trust.clone(),
                                                 this.smoke_row,
                                             )
@@ -1138,8 +1139,11 @@ impl Render for WorkbenchView {
                                                 capture::smoke_interrupt(view.clone(), cx).await
                                             }
                                             CaptureSmoke::Inspect => {
-                                                inspect_smoke::smoke_inspect(view.clone(), cx)
+                                                inspect_smoke::smoke_inspect(view.clone(), None, cx)
                                                     .await
+                                            }
+                                            CaptureSmoke::ExternalBrowser(dir) => {
+                                                inspect_smoke::smoke_inspect(view.clone(), Some(dir), cx).await
                                             }
                                             CaptureSmoke::Off => {
                                                 browse::smoke_browse(view.clone(), row, cx).await
