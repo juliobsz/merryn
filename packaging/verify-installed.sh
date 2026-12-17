@@ -44,6 +44,11 @@ profile="$base/profile"
 work="$base/work"
 projects="$base/projects"
 mkdir -p "$profile" "$work" "$projects"
+if [ "$platform" = windows ]; then
+  export M43_FIREFOX_USERPROFILE="$USERPROFILE" M43_FIREFOX_APPDATA="$APPDATA"
+  export M43_FIREFOX_LOCALAPPDATA="$LOCALAPPDATA" M43_FIREFOX_HOME="$HOME"
+  mkdir -p "$profile/AppData/Roaming" "$profile/AppData/Local"
+fi
 export HOME="$profile"
 export XDG_CONFIG_HOME="$profile/.config" XDG_DATA_HOME="$profile/.local/share"
 export XDG_CACHE_HOME="$profile/.cache" XDG_STATE_HOME="$profile/.local/state"
@@ -208,6 +213,16 @@ check inspect --smoke-launch $mem --create "$p_https" --smoke-inspect -- \
   'inspect: unrelated roots -> client got 502 category=unknown_issuer' \
   'inspect: check: diagnostics carry no payload, secret header or key material' \
   'inspect: Stop released '
+
+if [ "${M43_BROWSER_CHECK:-0}" = 1 ]; then
+  browser=("$py" -I -B "$here/browser_check.py" "$exe")
+  if [ -n "${M43_FIREFOX:-}" ]; then browser+=(--firefox "$M43_FIREFOX"); fi
+  if [ "$platform" = linux ]; then
+    browser=(xvfb-run -a -s "-screen 0 1920x1080x24" "${browser[@]}")
+  fi
+  "${browser[@]}" 2>&1 | tee "$logs/browser.log" || fail "browser verification failed"
+  record check_browser passed
+fi
 
 # 7. Remove the install, reinstall elsewhere, reopen the same evidence.
 rm -rf "$base/install-1"

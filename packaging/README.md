@@ -82,12 +82,29 @@ The install job adds only runtime packages to a stock Ubuntu 24.04 image: `libxk
 | --- | --- | --- |
 | Build and launch | Stripped release build on each hosted OS, an archive with a digest, and first painted frame from the installed binary. | Signed or notarized builds, installers, CRT linkage choices. |
 | Clean environment | A fresh runner VM, an empty install directory, a fresh `HOME`/XDG profile and working directory, no source tree or build output, Linux runtime packages only, uninstall and reinstall. | A separate new OS user account, Gatekeeper or SmartScreen on a downloaded archive, older or non-hosted OS versions, other architectures. |
-| Core workflows | Create and reopen, capture, interruption, project CA, HTTPS selected-host inspection, all against the installed binary. | Backup, restore and export from the packaged window. These have no CLI smoke and are covered by the source test suite. A disposable browser with real trust import (release check 1). |
+| Core workflows | Create and reopen, capture, interruption, project CA, HTTPS selected-host inspection. With the browser check enabled: Firefox profile trust, browser capture and offline comparison. | Backup, restore and export from the packaged window. These have no CLI smoke and are covered by the source test suite. |
 | Interactive | None. | Keyboard-only use, menus, dialogs and clipboard in the packaged app. |
 | Performance | None. | The 100,000-row budgets of the desktop spec (release check 2) with the packaged release binary. |
 | Accessibility | None. | Screen reader, HiDPI and keyboard focus checks on the packaged binary. |
 
 These remain for release qualification by the maintainer on real machines, as described in release checks 1–5 of the implementation plan.
+
+## Disposable browser check
+
+Set `M43_BROWSER_CHECK=1` when running `verify-installed.sh` to require Firefox
+and the repository's `trial/m3-1-profile-trust/profile_trust_check.py` helper.
+Set `M43_FIREFOX` to an absolute Firefox binary path if not auto-detected.
+The hosted install jobs opt in. Use an isolated desktop (Xvfb on Linux).
+
+`browser_check.py` runs the installed executable with `--create <new-project>
+--smoke-external-browser <new-directory>`. The app uses in-memory credentials,
+starts its existing selected-host fixture, and publishes the public `ca.der`
+and loopback address `ready`. The test imports trust only into a temporary
+Firefox profile, checks both responses and the HTTPS chain, removes trust,
+and writes `done`. The app waits at most 180 seconds, stops capture and
+annotates the two fixture GETs through the core. The harness compares stored
+rows, messages, bodies and notes before and after a fresh offline app launch.
+This does not test manual setup, OS trust, or keyboard and screen-reader use.
 
 ## Known limitations
 

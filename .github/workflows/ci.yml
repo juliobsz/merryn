@@ -498,10 +498,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Check out only the packaging scripts
+      - name: Check out packaging scripts and the disposable browser helper
         uses: actions/checkout@v4
         with:
-          sparse-checkout: packaging
+          sparse-checkout: |
+            packaging
+            trial/m3-1-profile-trust/profile_trust_check.py
           sparse-checkout-cone-mode: false
 
       - name: Confirm no source tree or build output is present
@@ -554,7 +556,19 @@ jobs:
           fi
           echo "PACKAGE_ARCHIVE=$RUNNER_TEMP/package/$archive" >> "$GITHUB_ENV"
 
+      - name: Prepare Firefox for packaged browser verification
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            mkdir -p "$RUNNER_TEMP/browser"
+            curl -fsSL 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' | tar -xJ -C "$RUNNER_TEMP/browser"
+            echo "M43_FIREFOX=$RUNNER_TEMP/browser/firefox/firefox" >> "$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = macOS ] && [ ! -x /Applications/Firefox.app/Contents/MacOS/firefox ]; then
+            brew install --cask firefox
+          fi
+
       - name: Install into a fresh profile and run the packaged smokes
+        env:
+          M43_BROWSER_CHECK: '1'
         timeout-minutes: 20
         run: bash packaging/verify-installed.sh "$PACKAGE_ARCHIVE" "$RUNNER_TEMP/install-results"
 

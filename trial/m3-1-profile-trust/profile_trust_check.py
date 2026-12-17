@@ -387,7 +387,7 @@ class Firefox:
         self.stderr_path = profile.parent / f"{profile.name}.stderr.log"
         self._stderr_file = None
 
-    def start(self) -> Marionette:
+    def start(self, *, environment: dict[str, str] | None = None) -> Marionette:
         self.profile.mkdir(parents=True, exist_ok=True)
         port = free_port()
         (self.profile / "user.js").write_text(USER_JS.format(port=port))
@@ -395,7 +395,8 @@ class Firefox:
         if self.headless:
             args.append("-headless")
         # chrome-context scripts (cert DB import/delete) need system access in Firefox >= 138
-        env = dict(os.environ, MOZ_CRASHREPORTER_DISABLE="1", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS="1")
+        env = dict(os.environ if environment is None else environment,
+                   MOZ_CRASHREPORTER_DISABLE="1", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS="1")
         self._stderr_file = open(self.stderr_path, "ab")
         self.proc = subprocess.Popen(
             args,
