@@ -427,6 +427,10 @@ impl ActiveCapture {
         self.events.drain()
     }
 
+    pub(crate) fn queued_bytes(&self) -> usize {
+        self.health.queued_bytes()
+    }
+
     /// Whether the session already failed (storage error or stall) and
     /// stopped admission on its own.
     pub(crate) fn is_failed(&self) -> bool {

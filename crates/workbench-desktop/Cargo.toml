@@ -9,6 +9,9 @@ description = "Native GPUI desktop shell for the HTTP inspection workbench."
 name = "workbench-desktop"
 path = "src/main.rs"
 
+[features]
+qualification = []
+
 [dependencies]
 gpui-kit.workspace = true
 workbench-core.workspace = true

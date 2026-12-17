@@ -10,6 +10,8 @@ mod export;
 mod inspect;
 mod inspect_smoke;
 mod message_search;
+#[cfg(feature = "qualification")]
+mod performance;
 mod saved_filters;
 mod scope;
 #[cfg(test)]
@@ -211,6 +213,8 @@ pub struct WorkbenchView {
     body_anchor: Option<usize>,
     smoke_launch: bool,
     smoke_capture: CaptureSmoke,
+    #[cfg(feature = "qualification")]
+    probe: performance::Probe,
     smoke_trust: trust::TrustSmoke,
     /// History row the smoke launch selects after paging the history.
     smoke_row: usize,
@@ -250,6 +254,10 @@ pub enum CaptureSmoke {
     Inspect,
     ExternalBrowser(PathBuf),
     BrowserReopen,
+    #[cfg(feature = "qualification")]
+    Performance,
+    #[cfg(feature = "qualification")]
+    TrafficExport(PathBuf),
 }
 
 impl WorkbenchView {
@@ -365,6 +373,8 @@ impl WorkbenchView {
             smoke_trust,
             smoke_row,
             smoke_completed: Rc::new(Cell::new(false)),
+            #[cfg(feature = "qualification")]
+            probe: performance::Probe::default(),
             annotate: annotate::Annotate::new(cx),
             trust_panel_open: false,
             trust_confirm_regen: false,
@@ -1056,6 +1066,8 @@ impl Render for WorkbenchView {
                     .child(status_text),
             );
 
+        #[cfg(feature = "qualification")]
+        let el = el.child(self.probe.marker(self));
         if self.smoke_launch && !self.smoke_completed.get() {
             let done = self.smoke_completed.clone();
             let view = cx.entity().downgrade();
@@ -1145,6 +1157,14 @@ impl Render for WorkbenchView {
                                             }
                                             CaptureSmoke::ExternalBrowser(dir) => {
                                                 inspect_smoke::smoke_inspect(view.clone(), Some(dir), cx).await
+                                            }
+                                            #[cfg(feature = "qualification")]
+                                            CaptureSmoke::Performance => {
+                                                performance::run(view.clone(), cx).await
+                                            }
+                                            #[cfg(feature = "qualification")]
+                                            CaptureSmoke::TrafficExport(dir) => {
+                                                export::smoke_export(view.clone(), dir, cx).await
                                             }
                                             CaptureSmoke::BrowserReopen => {
                                                 browse::smoke_browser_reopen(view.clone(), row, cx).await

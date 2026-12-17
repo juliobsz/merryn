@@ -57,6 +57,8 @@ where
     let mut smoke_trust_store = SmokeTrustStore::PlatformDefault;
     let mut smoke_row = 0;
     let mut browser_dir = None;
+    #[cfg(feature = "qualification")]
+    let mut traffic_dir = None;
     let mut browser_conflict = false;
     let mut project = None;
     let mut args = args.into_iter().map(Into::into);
@@ -70,6 +72,21 @@ where
         }
         match flag.as_str() {
             "--smoke-launch" => smoke_launch = true,
+            #[cfg(feature = "qualification")]
+            "--smoke-performance" => {
+                smoke_launch = true;
+                smoke_capture = crate::app::CaptureSmoke::Performance;
+            }
+            #[cfg(feature = "qualification")]
+            "--smoke-traffic-export" => {
+                let dir = args
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.to_string_lossy().starts_with("--"))
+                    .ok_or("--smoke-traffic-export requires a directory")?;
+                if traffic_dir.replace(PathBuf::from(dir)).is_some() {
+                    return Err("duplicate traffic export smoke".into());
+                }
+            }
             "--smoke-browser-reopen" => {
                 smoke_launch = true;
                 smoke_capture = crate::app::CaptureSmoke::BrowserReopen;
@@ -154,11 +171,31 @@ where
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    #[cfg(feature = "qualification")]
+    if let Some(dir) = traffic_dir {
+        if !matches!(project, Some(StartupProject::Create(_)))
+            || smoke_trust_mode.is_some()
+            || smoke_capture != crate::app::CaptureSmoke::Off
+            || browser_dir.is_some()
+        {
+            return Err("traffic export requires --create and no other smoke mode".into());
+        }
+        smoke_launch = true;
+        smoke_capture = crate::app::CaptureSmoke::TrafficExport(dir);
+        smoke_trust_store = SmokeTrustStore::Memory;
+    }
     if let Some(dir) = browser_dir {
         if browser_conflict || !matches!(project, Some(StartupProject::Create(_))) {
             return Err("browser smoke requires --create and no other smoke mode".into());
         }
         smoke_capture = crate::app::CaptureSmoke::ExternalBrowser(dir);
+        smoke_trust_store = SmokeTrustStore::Memory;
+    }
+    #[cfg(feature = "qualification")]
+    if smoke_capture == crate::app::CaptureSmoke::Performance {
+        if !matches!(project, Some(StartupProject::Open(_))) || smoke_trust_mode.is_some() {
+            return Err("performance smoke requires --open without trust operations".into());
+        }
         smoke_trust_store = SmokeTrustStore::Memory;
     }
     if smoke_capture == crate::app::CaptureSmoke::BrowserReopen {

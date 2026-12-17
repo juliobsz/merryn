@@ -225,6 +225,10 @@ impl SessionHealth {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    pub(crate) fn queued_bytes(&self) -> usize {
+        self.queued_bytes.load(Ordering::Acquire)
+    }
+
     /// Highest number of body bytes queued for the writer at once.
     pub(crate) fn peak_queued_bytes(&self) -> usize {
         self.peak_queued_bytes.load(Ordering::Acquire)

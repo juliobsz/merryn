@@ -56,7 +56,7 @@ done
 
 echo "Building $host release at $short (format v$format)"
 RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_STRIP=symbols \
-  cargo build --release --locked -p workbench-desktop
+  cargo build --release --locked -p workbench-desktop --features qualification
 
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked |
   "$py" -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
@@ -137,7 +137,7 @@ target: $host
 platform: $platform
 archive_format: $ext
 toolchain: $rustc_version
-profile: release, symbols stripped, source paths remapped
+profile: release, symbols stripped, source paths remapped, qualification
 archiver: $("$py" -I -c 'import sys, zlib; print(f"python {sys.version.split()[0]}, zlib {zlib.ZLIB_RUNTIME_VERSION}")')
 project_format_version: $format
 binary: $(case $platform in windows) echo "$exe_name";; linux) echo "bin/$exe_name";; macos) echo "Workbench Internal Test.app/Contents/MacOS/$exe_name";; esac)
