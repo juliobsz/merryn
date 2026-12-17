@@ -70,6 +70,10 @@ where
         }
         match flag.as_str() {
             "--smoke-launch" => smoke_launch = true,
+            "--smoke-browser-reopen" => {
+                smoke_launch = true;
+                smoke_capture = crate::app::CaptureSmoke::BrowserReopen;
+            }
             "--smoke-capture" => {
                 smoke_launch = true;
                 smoke_capture = crate::app::CaptureSmoke::Exchange;
@@ -157,6 +161,12 @@ where
         smoke_capture = crate::app::CaptureSmoke::ExternalBrowser(dir);
         smoke_trust_store = SmokeTrustStore::Memory;
     }
+    if smoke_capture == crate::app::CaptureSmoke::BrowserReopen {
+        if !matches!(project, Some(StartupProject::Open(_))) || smoke_trust_mode.is_some() {
+            return Err("browser reopen requires --open without trust operations".into());
+        }
+        smoke_trust_store = SmokeTrustStore::Memory;
+    }
     let smoke_trust = match smoke_trust_mode {
         None => crate::app::trust::TrustSmoke::Off,
         Some("full") => crate::app::trust::TrustSmoke::Full {
@@ -207,6 +217,7 @@ fn usage() -> &'static str {
      --smoke-row <n>           History row (0 = newest) the smoke launch selects.\n  \
      --smoke-external-browser <new-dir>  With --create, publish ready and ca.der in a new directory,\n                            \
      wait up to 180 seconds for done, then check fixture requests. Uses memory-only credentials.\n  \
+     --smoke-browser-reopen    With --open and --smoke-row, check a browser fixture body and note.\n  \
      -h, --help                Print this help message."
 }
 
@@ -311,6 +322,7 @@ mod tests {
     #[test]
     fn browser_smoke_requires_an_isolated_new_project() {
         let flag = "--smoke-external-browser";
+        assert!(parse_args(["--smoke-browser-reopen", "--create", "new"]).is_err());
         assert!(matches!(
             parse_args([flag, "control", "--create", "test.wbproj"]),
             Ok(LaunchAction::Run {

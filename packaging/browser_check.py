@@ -89,10 +89,23 @@ def snapshot(project):
             ORDER BY e.id
         ''').fetchall()
         require(len(rows) == 2 and {row[1] for row in rows} == {'/m43/http', '/m43/https'}, 'missing fixture rows')
-        for _, path, note, authority in rows:
+        order = [row[0] for row in database.execute('SELECT id FROM exchanges ORDER BY seq DESC')]
+        selections = []
+        for exchange, path, note, authority in rows:
             require(note == 'fixture ' + path, 'incorrect annotation')
             require(authority == 'app.m32.test:8443' if path.endswith('https') else authority.startswith('127.0.0.1:'), 'incorrect fixture host')
-        return [database.execute(f'SELECT * FROM {table} ORDER BY 1, 2').fetchall()
+            messages = database.execute('''
+                SELECT direction, body_id FROM message_revisions
+                WHERE exchange_id = ? AND source_revision_id IS NULL ORDER BY direction
+            ''', (exchange,)).fetchall()
+            require([item[0] for item in messages] == ['request', 'response'], 'missing message')
+            chunks = database.execute('SELECT data FROM body_chunks WHERE body_id = ? ORDER BY offset',
+                                      (messages[1][1],)).fetchall()
+            expected = (b'm43 local http' if path == '/m43/http' else
+                        b'm3.2 owned https origin: synthetic response body\n')
+            require(b''.join(chunk[0] for chunk in chunks) == expected, 'stored response mismatch')
+            selections.append((order.index(exchange), exchange))
+        return selections, [database.execute(f'SELECT * FROM {table} ORDER BY 1, 2').fetchall()
                 for table in ('exchanges', 'exchange_annotations', 'message_revisions', 'message_headers', 'bodies', 'body_chunks')]
 
 
@@ -116,8 +129,15 @@ def check(exe, firefox, folder):
                 raise
         require(app.returncode == 0, 'capture failed')
     before = snapshot(project)
-    subprocess.run([exe, '--open', project, '--smoke-launch', '--smoke-trust-memory'],
-                   check=True, timeout=60, cwd=folder)
+    for row, exchange in before[0]:
+        reopened = subprocess.run([exe, '--open', project, '--smoke-browser-reopen', '--smoke-row', str(row)],
+                                  check=True, timeout=60, cwd=folder, stderr=subprocess.PIPE)
+        log = reopened.stderr.decode('utf-8', errors='replace').splitlines()
+        require(any(line.startswith(f'workbench-desktop: selected row={row} ')
+                    and f' exchange={exchange} method=GET ' in line for line in log), 'wrong reopened exchange')
+        require('workbench-desktop: browser: reopened fixture body and note verified' in log,
+                'missing app verification')
+        print(f'Offline: verified exchange {exchange}, response bytes and note', flush=True)
     require(before == snapshot(project), 'evidence changed on offline reopen')
 
 

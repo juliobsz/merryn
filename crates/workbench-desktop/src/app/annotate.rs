@@ -321,7 +321,7 @@ impl Annotate {
     }
 
     /// The draft if there is one, else the stored annotation, if known.
-    fn shown(&self, key: &AnnotationKey) -> Option<&Annotation> {
+    pub(super) fn shown(&self, key: &AnnotationKey) -> Option<&Annotation> {
         self.drafts.get(key).or_else(|| self.stored.get(key))
     }
 

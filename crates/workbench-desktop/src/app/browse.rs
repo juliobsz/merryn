@@ -1404,6 +1404,38 @@ pub(super) async fn wait_until(
     }
 }
 
+pub(super) async fn smoke_browser_reopen(
+    view: WeakEntity<WorkbenchView>,
+    row: usize,
+    cx: &mut AsyncApp,
+) -> (Vec<String>, bool) {
+    let (mut lines, ok) = smoke_browse(view.clone(), row, cx).await;
+    let verified = ok && wait_until(&view, cx, Duration::from_secs(5), |this| {
+        let Some(key) = this.annotation_key() else { return false };
+        let Some(session) = this.browse.as_ref().map(|browse| &browse.session) else { return false };
+        let DetailPane::Loaded(detail) = session.detail() else { return false };
+        let summary = &detail.detail.summary;
+        let expected: &[u8] = match summary.path.as_str() {
+            "/m43/http" if summary.authority.starts_with("127.0.0.1:") => b"m43 local http",
+            "/m43/https" if summary.authority == "app.m32.test:8443" => workbench_core::https_fixture::FIXTURE_RESPONSE_BODY,
+            _ => return false,
+        };
+        session.row(row).is_some_and(|item| item.id == summary.id)
+            && detail.direction == MessageDirection::Response
+            && matches!(&detail.body, BodyPane::Ready(body) if body.offset == 0 && body.completeness == BodyCompleteness::Complete && body.committed_len == expected.len() as u64 && body.bytes == expected)
+            && this.annotate.shown(&key).is_some_and(|annotation| annotation.note == format!("fixture {}", summary.path))
+    }).await;
+    lines.push(
+        if verified {
+            "browser: reopened fixture body and note verified"
+        } else {
+            "CHECK FAILED: browser fixture not visible or mismatched"
+        }
+        .into(),
+    );
+    (lines, verified)
+}
+
 const fn completeness_tag(completeness: BodyCompleteness) -> &'static str {
     match completeness {
         BodyCompleteness::InProgress => "in_progress",

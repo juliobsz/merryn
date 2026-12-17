@@ -249,6 +249,7 @@ pub enum CaptureSmoke {
     /// `--smoke-inspect`: inspect an explicitly selected local HTTPS host (M3.2).
     Inspect,
     ExternalBrowser(PathBuf),
+    BrowserReopen,
 }
 
 impl WorkbenchView {
@@ -1144,6 +1145,9 @@ impl Render for WorkbenchView {
                                             }
                                             CaptureSmoke::ExternalBrowser(dir) => {
                                                 inspect_smoke::smoke_inspect(view.clone(), Some(dir), cx).await
+                                            }
+                                            CaptureSmoke::BrowserReopen => {
+                                                browse::smoke_browser_reopen(view.clone(), row, cx).await
                                             }
                                             CaptureSmoke::Off => {
                                                 browse::smoke_browse(view.clone(), row, cx).await
