@@ -10,6 +10,7 @@
 //! traffic captured after the preview never reaches it.
 
 use super::{MONO, WorkbenchView};
+use gpui_kit::base::A11yDisabledExt;
 use gpui_kit::{prelude::*, *};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -20,6 +21,18 @@ use workbench_core::{
     BodyCompleteness, BodyDisposition, ExchangeId, ExportOptions, ExportPlan, ExportReceipt,
     ExportRequest, ExportSelection, HeaderDisposition, MessageDirection, TrafficExportFormat,
 };
+
+#[cfg(feature = "qualification")]
+pub(super) async fn smoke_export(
+    _view: WeakEntity<WorkbenchView>,
+    _directory: std::path::PathBuf,
+    _cx: &mut AsyncApp,
+) -> (Vec<String>, bool) {
+    (
+        vec!["traffic export qualification is not wired in this scoped change".into()],
+        false,
+    )
+}
 
 actions!(
     workbench_export,
@@ -769,6 +782,7 @@ impl WorkbenchView {
             .when(!enabled, |d| d.text_color(rgb(0x6c7086)))
             .hover(|d| d.bg(rgb(0x313244)))
             .child(text)
+            .a11y_disabled(!enabled)
             .into_any_element()
     }
 
@@ -1197,6 +1211,7 @@ impl WorkbenchView {
                     .test_support()
                     .role(Role::Document)
                     .aria_label("Exact export output")
+                    .aria_value(plan.text()[..ui.output_shown].to_owned())
                     .track_focus(&ui.output_focus)
                     .h(px(OUTPUT_ROW_HEIGHT * 10.))
                     .font_family(MONO)
@@ -1228,6 +1243,9 @@ impl WorkbenchView {
                 let text = self.export.output_rows.get(i).cloned().unwrap_or_default();
                 div()
                     .id(("export-output-row", i))
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(text.clone())
                     .h(px(OUTPUT_ROW_HEIGHT))
                     .px_1()
                     .whitespace_nowrap()

@@ -1147,6 +1147,10 @@ impl WorkbenchCore {
         self.last_stop = Some(report.clone());
     }
 
+    pub fn capture_queued_bytes(&self) -> Option<usize> {
+        self.capture.as_ref().map(ActiveCapture::queued_bytes)
+    }
+
     /// Takes the coalescing wake handle for the currently active capture
     /// session so a UI can wait for committed updates without polling.
     pub fn take_capture_wake(&mut self) -> Option<CaptureWake> {

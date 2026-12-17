@@ -577,6 +577,22 @@ impl WorkbenchView {
         cx.notify();
     }
 
+    fn select_exchange(&mut self, id: ExchangeId, fallback_row: usize, cx: &mut Context<Self>) {
+        let row = self
+            .browse
+            .as_ref()
+            .and_then(|browse| browse.session.row_of(id))
+            .unwrap_or(fallback_row);
+        if self
+            .browse
+            .as_ref()
+            .and_then(|browse| browse.session.row(row))
+            .is_some_and(|summary| summary.id == id)
+        {
+            self.select_row(row, cx);
+        }
+    }
+
     /// Starts reading a newly selected exchange. Any search result belongs to
     /// the previous detail, so it is discarded.
     fn load_selection(&mut self, request: DetailRequest, cx: &mut Context<Self>) {
@@ -904,6 +920,7 @@ impl WorkbenchView {
                 .into_any_element();
         };
         let selected = session.selected() == Some(summary.id);
+        let summary_id = summary.id;
         let status = summary
             .status_code
             .map_or_else(|| "—".to_string(), |s| s.to_string());
@@ -955,7 +972,7 @@ impl WorkbenchView {
                 if super::export::is_mark_click(event) {
                     this.toggle_export_mark_at_row(row, cx);
                 } else {
-                    this.select_row(row, cx);
+                    this.select_exchange(summary_id, row, cx);
                 }
             }))
             .child(self.render_export_mark(row, summary.id, summary.seq, cx))
