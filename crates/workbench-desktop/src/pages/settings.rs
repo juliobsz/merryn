@@ -85,17 +85,19 @@ impl Render for SettingsPage {
         );
 
         let about = section("About", None, cx).child(
-            DescriptionList::new()
-                .columns(1)
-                .label_width(px(160.))
-                .item("Application", workbench_core::APP_TITLE, 1)
-                .item("Version", env!("CARGO_PKG_VERSION"), 1)
-                .item(
-                    "Project format",
-                    format!("v{}", workbench_core::PROJECT_FORMAT_VERSION),
-                    1,
-                )
-                .item("Settings file", settings_path, 1),
+            div().text_sm().child(
+                DescriptionList::new()
+                    .columns(1)
+                    .label_width(px(160.))
+                    .item("Application", workbench_core::APP_TITLE, 1)
+                    .item("Version", env!("CARGO_PKG_VERSION"), 1)
+                    .item(
+                        "Project format",
+                        format!("v{}", workbench_core::PROJECT_FORMAT_VERSION),
+                        1,
+                    )
+                    .item("Settings file", settings_path, 1),
+            ),
         );
 
         let shortcuts = section("Keyboard shortcuts", None, cx).child(

@@ -214,6 +214,18 @@ fn run(theme: ThemePreference) {
     })
     .unwrap();
     saved.push(h.capture("export-dialog"));
+    // Empty states: no project open.
+    h.cx.update_window(h.window, |_, window, cx| {
+        use gpui_kit::component::WindowExt;
+        window.close_all_dialogs(cx);
+    })
+    .unwrap();
+    h.state(|s, cx| s.close_project(cx));
+    h.settle_until(|s| !s.project_open() && !s.project_busy());
+    for page in [PageId::Dashboard, PageId::History, PageId::Proxy] {
+        h.show(page);
+        saved.push(h.capture(&format!("{}-no-project", page.slug())));
+    }
     for path in saved {
         eprintln!("saved {}", path.display());
     }

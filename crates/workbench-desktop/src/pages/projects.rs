@@ -87,7 +87,7 @@ impl Render for ProjectsPage {
                 if let Some(path) = pre_upgrade {
                     list = list.item("Pre-upgrade backup", path, 1);
                 }
-                list.into_any_element()
+                div().text_sm().child(list).into_any_element()
             }
             ProjectState::Busy(activity) => div()
                 .text_sm()

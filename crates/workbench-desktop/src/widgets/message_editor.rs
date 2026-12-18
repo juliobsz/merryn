@@ -263,10 +263,12 @@ impl MessageEditor {
             }
             None => (String::new(), String::new(), ContentKind::Empty, Vec::new()),
         };
-        let switching_message = self.message.as_ref().is_none_or(|old| {
-            message
+        // A different message (not a refresh of the same one) picks the
+        // most useful tab again; clearing keeps the tab.
+        let switching_message = message.as_ref().is_some_and(|new| {
+            self.message
                 .as_ref()
-                .is_none_or(|new| old.start_line != new.start_line)
+                .is_none_or(|old| old.start_line != new.start_line)
         });
         self.raw
             .update(cx, |state, cx| state.set_value(raw, window, cx));

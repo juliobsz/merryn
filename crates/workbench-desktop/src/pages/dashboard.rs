@@ -360,7 +360,7 @@ impl Render for DashboardPage {
                         .border_b_1()
                         .border_color(border)
                         .cursor_pointer()
-                        .child(div().w(px(64.)).child(method_tag(&row.method)))
+                        .child(h_flex().w(px(64.)).child(method_tag(&row.method)))
                         .child(
                             div()
                                 .flex_1()

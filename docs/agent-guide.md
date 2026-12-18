@@ -31,21 +31,25 @@ Several agents work in parallel, each in its own git worktree and branch. Stay i
 - A page owns its state. It talks to the core through the shared app state, not through other pages.
 - Empty, loading and error states are part of every page.
 
+## Shell, pages and app state
+
+- A page is a GPUI view in `crates/workbench-desktop/src/pages/<tool>.rs` with `pub fn build(id: PageId, window: &mut Window, cx: &mut App) -> AnyView`. Point its entry in `PAGES` (`pages/mod.rs`) at that function; most tools already have a `PageId` and a placeholder entry. The sidebar, command palette, page tests and screenshot harness all read `PAGES`. The shell builds a page the first time it is shown and keeps it, so page state survives navigation.
+- Read and change everything through `AppState` (`state.rs`, an entity installed as a global: `AppState::global(cx)`). Observe it (`cx.observe(&state, |_, _, cx| cx.notify())`) to re-render, and call its methods for actions; blocking core work runs on the background executor inside those methods. New core calls go into `state.rs` or a `state/<tool>.rs` submodule, never into a page.
+- `AppState::toast(level, message, cx)` shows a notification; `AppState::navigate(page, cx)` switches pages. Exchanges another page sends you arrive in `state.inbox.items(PageId::…)` (see `state/send_to.rs`); the history context menu fills it.
+- Reuse `widgets/`: `MessageEditor` (raw/pretty/hex/headers, read-only or editable), `ExchangeTable`, `KvTable`, `empty_state`, `page_header`, `section`, `inline_message`, `method_tag`, `status_tag`. Inputs are gpui-component `InputState`s owned by the page; push state into them only when the state changed on its own (see `HistoryPage::sync`), never on every render, or typing races the re-render.
+- Headless tests live in `src/tests.rs` (`#[gpui_kit::test]`, `TestAppContext`); `test_support::Fixture` builds stored projects with synthetic and realistic exchanges.
+
 ## Screenshots
 
-Every page is rendered headlessly with real Metal rendering and text, which needs no screen-recording permission. Before opening a PR that changes UI, render your page, open the PNG with your image-reading tool, and fix anything that looks broken, misaligned, clipped or ugly. Attach your judgment of the screenshot in the PR description. The shell workstream provides the harness; until it lands, the recipe is:
+Every page is rendered headlessly with real Metal rendering and text, which needs no screen-recording permission (macOS only):
 
-```rust
-let text_system: Arc<dyn gpui_kit::PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
-let mut cx = gpui_kit::HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
-    gpui_kit::platform::current_headless_renderer()
-});
-// open a window with your view via cx.update(|cx| cx.open_window(..)), then:
-cx.run_until_parked();
-cx.capture_screenshot(window.into())?.save("target/shots/name.png")?;
+```sh
+cargo test -p workbench-desktop shots -- --ignored --test-threads=1
 ```
 
-(`gpui-pre-apple` is a macOS dev-dependency of `workbench-desktop` with `test-support`. Don't use `use gpui_kit::*` in a test module: its `test` macro shadows `#[test]`.)
+`src/shots.rs` opens the real shell at 1440×900 on a decorated fixture project (synthetic history, JSON/HTML exchanges, notes, colors and scope rules), visits every page in `PAGES` in the dark and light themes and writes `target/shots/<page-slug>-<theme>.png`, plus the command palette, the export dialog and the no-project states. A new page is captured automatically. To stage content worth looking at (a selection, a sent item, a created CA), add a match arm for your `PageId` to `prepare_page` in `shots.rs`.
+
+Before opening a PR that changes UI, render your page, open the PNGs (both themes) with your image-reading tool, and fix anything that looks broken, misaligned, clipped or ugly. Attach your judgment of each screenshot in the PR description. Don't use `use gpui_kit::*` in a test module: its `test` macro shadows `#[test]`.
 
 ## Pull requests
 
