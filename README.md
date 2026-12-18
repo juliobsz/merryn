@@ -13,7 +13,15 @@ The [MVP PR automation](docs/pr-automation.md) defines how Gemini or Opus builds
 The root Cargo workspace contains two crates:
 
 - `crates/workbench-core` — headless core library (no GUI or display dependency), including the deterministic synthetic release fixture (`workbench_core::fixture`) carried forward from M0.1 for release regression checks.
-- `crates/workbench-desktop` — native GPUI desktop shell pinned to `gpui-kit =0.12.0` (`gpui-pre 0.3.15`) per [ADR 0001](docs/adr/0001-desktop-first.md).
+- `crates/workbench-desktop` — native GPUI desktop shell pinned to `gpui-kit =0.12.0` (`gpui-pre 0.3.15`) per [ADR 0001](docs/adr/0001-desktop-first.md), built on gpui-component.
+
+### Desktop shell
+
+The window is a dark-by-default workbench: a grouped sidebar (Overview · Proxy · Testing · Target · Discovery & Scanning · Results · Utilities · Automation · Workspace), a top bar with the project and proxy status, the active page, and a status bar with live counters. Cmd+K (Ctrl+K elsewhere) opens a command palette listing every page and action. The theme (dark or light) is set in Settings or the palette and saved in `settings.json` in the OS config directory, together with recent projects.
+
+Working pages: **Overview** (project, proxy, latest traffic and a quick start), **Projects** (new, open, close, recent projects, backup and restore), **Proxy** (listener, selected-host HTTPS inspection, project CA), **HTTP History**, **Scope** and **Settings**. Every other feature group already has a page that names what is coming and shows exchanges sent to it.
+
+Source layout: `state.rs` holds `AppState`, the single adapter to `workbench-core`; `shell/` the window chrome; `pages/` one module per page with the registry in `pages/mod.rs`; `widgets/` the message editor, exchange table and shared building blocks; `smoke/` the `--smoke-*` checks; `shots.rs` the screenshot harness (see the [agent guide](docs/agent-guide.md)).
 
 The Rust toolchain is pinned to `1.100.1` in `rust-toolchain.toml` with a committed root `Cargo.lock`. On Linux, install the X11, fontconfig and Vulkan packages listed in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). On macOS, Xcode with the Metal shader compiler is required.
 
@@ -39,7 +47,7 @@ cargo run --locked -p workbench-desktop -- --smoke-launch --open /tmp/demo.wbpro
 
 ### Local projects
 
-A project is one SQLite database (schema v1, see [ADR 0002](docs/adr/0002-local-projects.md) and the [projects spec](docs/specs/projects.md)). In the desktop window use **New…** (Ctrl+N), **Open…** (Ctrl+O) and **Close** (Ctrl+Shift+W); the status bar reports the result or the reason for a refusal.
+A project is one SQLite database (schema v1, see [ADR 0002](docs/adr/0002-local-projects.md) and the [projects spec](docs/specs/projects.md)). In the desktop window use **New project…** (Cmd/Ctrl+N), **Open…** (Cmd/Ctrl+O) and **Close project** (Cmd/Ctrl+Shift+W) on the Projects page or in the palette; a toast and the status bar report the result or the reason for a refusal.
 
 - **Plaintext.** The project file is not encrypted. Captures stored in later releases can include credentials, cookies and other secrets, so treat project files and their backups as sensitive.
 - **Files.** Next to `name.wbproj` you will see SQLite's `name.wbproj-wal` and `name.wbproj-shm` and the writer lock `name.wbproj.lock`. All of them persist; a clean close checkpoints the `-wal` file and truncates it to zero bytes. Keep them together; never copy or delete a non-empty `-wal` file, because it can hold committed data.
@@ -51,9 +59,9 @@ A project is one SQLite database (schema v1, see [ADR 0002](docs/adr/0002-local-
 
 ### Back up and restore
 
-Use **Back up…** (Ctrl+Shift+B) on the open project and choose a new filename on a local disk. Capture can continue while the backup runs. The standalone file contains the project's committed bytes at one point in time, including evidence still in the WAL. It contains plaintext capture data. CA private keys and other OS-held credentials stay in the operating system's credential store.
+Use **Back up…** (Cmd/Ctrl+Shift+B, or the Projects page) on the open project and choose a new filename on a local disk. Capture can continue while the backup runs. The standalone file contains the project's committed bytes at one point in time, including evidence still in the WAL. It contains plaintext capture data. CA private keys and other OS-held credentials stay in the operating system's credential store.
 
-Use **Restore…** (Ctrl+Shift+R), choose the backup, then choose a fresh project filename. The status shows when the restored file is ready. Open it with **Open…** (Ctrl+O). The first open marks any active exchanges interrupted and preserves their committed body prefixes. Restoring on another machine may require rebinding credentials or setting up trust again.
+Use **Restore…** (Cmd/Ctrl+Shift+R), choose the backup, then choose a fresh project filename. The status shows when the restored file is ready. Open it with **Open…** (Cmd/Ctrl+O). The first open marks any active exchanges interrupted and preserves their committed body prefixes. Restoring on another machine may require rebinding credentials or setting up trust again.
 
 If the app exits during a copy, check the chosen destination. A file published there has already passed validation. If the destination is absent, you can retry immediately using the same name.
 
@@ -63,7 +71,9 @@ For manual cleanup, first close every workbench instance using that destination 
 
 ### Browsing stored history
 
-Opening a project pages its exchanges newest first into a virtualized history table (200 summaries per page, at most 8 pages held; pages scrolled far away are read again by their cursor). Up/Down, Page Up/Down, Home and End move the selection; selecting an exchange reads its request and response headers first, then one body window of at most 64 KiB. In the detail pane (Ctrl+2) Ctrl+R switches between request and response body, Ctrl+T between hex and decoded UTF-8 text, Ctrl+PgUp/PgDn moves to the previous or next window, Shift+Up/Down selects hex rows and Ctrl+C copies their exact bytes as hex pairs. Missing responses, empty bodies and truncated, interrupted or still-streaming bodies are labelled with their committed length. If a history page cannot be read, a banner above the table says why; F5, or its Retry button (reachable with Shift+Tab from the history), reads the failed pages again. Field filters arrive in M4.1; the filter field does not filter yet.
+Opening a project pages its exchanges newest first into a virtualized history table (200 summaries per page, at most 8 pages held; pages scrolled far away are read again by their cursor). Columns show the sequence number, method, host, path, status, response length, MIME type, time, duration and the note; a colored bar marks the exchange's color and a dot marks it for export. Out-of-scope rows are dimmed. Selecting a row shows its request and response side by side, each with **Raw**, **Pretty** (JSON, XML and HTML re-indented and highlighted), **Hex** and **Headers** tabs; bodies are read up to 2 MiB for the editors and labelled when cut, truncated, interrupted or still streaming. Above the editors, set the exchange's color and note and **Save** them. Right-click a row to send it to Replay, Automate, Comparer or Decoder, copy its URL, request, response or a cURL command, or mark it for export. If a history page cannot be read, a warning above the table says why and **Retry** reads the failed pages again.
+
+Type a filter in the bar above the table (Cmd/Ctrl+L), such as `method = POST and host = example.test and status = 200`; an invalid filter keeps the previous rows and says where it fails. **Save filter…** stores the text in the project and **Saved** applies or removes stored filters.
 
 ```sh
 # Generate a project from the deterministic fixture through the core write path
@@ -75,12 +85,12 @@ cargo run --locked -p workbench-desktop -- --smoke-launch --open /tmp/history.wb
 
 ### Exporting selected traffic
 
-Mark exchanges for export with Space in the history or Ctrl+click. Marks are kept by exchange ID, separately from the cursor, and they survive live updates; closing or switching the project clears them. Ctrl+Shift+E opens the export panel. Choose versioned JSON (`workbench.traffic-export` v1) or CSV metadata, then select **Preview**. The preview reads the marked exchanges from one consistent snapshot and shows:
+Mark exchanges for export with Space on the selected row, the button above the editors, or the row's context menu. Marks are kept by exchange ID, separately from the selection, and they survive live updates; closing or switching the project clears them. **Export…** above the table (Cmd/Ctrl+Shift+E) opens the export dialog. Choose versioned JSON (`workbench.traffic-export` v1) or CSV metadata, then select **Preview**. The preview reads the marked exchanges from one consistent snapshot and shows:
 
-- the exchange IDs and fields that will be emitted;
-- every sensitive header that will be omitted or included;
-- each body's committed byte range, expected length and completeness;
-- the exact output text, its size and its SHA-256.
+- the exact output text (the first 64 KiB, highlighted) and its size;
+- how many exchanges and fields will be emitted and how many sensitive header values are withheld.
+
+After writing, the dialog and a toast report the file's size and SHA-256.
 
 **Export…** writes exactly those bytes. Traffic captured after the preview is not added. If you change the marks or options, preview again before exporting.
 

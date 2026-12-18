@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, ColorName, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use workbench_core::{ScopeKind, ScopeRule, ScopeRuleId};
@@ -36,9 +36,9 @@ impl TableDelegate for RulesTable {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         match col_ix {
-            0 => Column::new("kind", "Kind").width(px(90.)),
-            1 => Column::new("pattern", "Pattern").width(px(520.)),
-            _ => Column::new("actions", "").width(px(120.)).text_right(),
+            0 => Column::new("kind", "Kind").width(px(110.)),
+            1 => Column::new("pattern", "Pattern").width(px(700.)),
+            _ => Column::new("actions", "").width(px(100.)).text_right(),
         }
     }
 
@@ -54,8 +54,8 @@ impl TableDelegate for RulesTable {
         match col_ix {
             0 => h_flex()
                 .child(match rule.kind {
-                    ScopeKind::In => Tag::success().small().child("In scope"),
-                    ScopeKind::Out => Tag::danger().small().child("Out of scope"),
+                    ScopeKind::In => Tag::color(ColorName::Emerald).small().child("In scope"),
+                    ScopeKind::Out => Tag::color(ColorName::Rose).small().child("Out of scope"),
                 })
                 .into_any_element(),
             1 => div()

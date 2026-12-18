@@ -9,11 +9,13 @@
 //! Adding a page:
 //!
 //! 1. write `pages/my_tool.rs` with a view and
-//!    `pub fn build(id: PageId, window: &mut Window, cx: &mut App) -> AnyView`;
-//! 2. add a `PageId` variant and replace its placeholder entry in [`PAGES`]
-//!    (or add one) with `build: my_tool::build`;
-//! 3. add a `shots::PAGES_TO_CAPTURE` entry is not needed: the screenshot
-//!    harness renders every registered page.
+//!    `pub fn build(id: PageId, window: &mut Window, cx: &mut App) -> AnyView`,
+//!    and declare it here with `pub mod my_tool;`;
+//! 2. point its entry in [`PAGES`] at `my_tool::build` (most tools already
+//!    have a `PageId` variant and a placeholder entry; a new tool adds both).
+//!
+//! The sidebar, the command palette and the screenshot harness all read
+//! [`PAGES`], so the page shows up in each of them without other changes.
 //!
 //! Pages talk to the core only through [`crate::state::AppState`].
 

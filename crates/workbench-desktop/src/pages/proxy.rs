@@ -179,6 +179,7 @@ impl ProxyPage {
         )
         .child(
             h_flex()
+                .items_end()
                 .gap_3()
                 .child(
                     v_flex()
@@ -194,7 +195,7 @@ impl ProxyPage {
                         .child(field_label("Status", cx))
                         .child(
                             h_flex()
-                                .h_8()
+                                .h_7()
                                 .gap_2()
                                 .text_sm()
                                 .child(div().size(px(8.)).rounded_full().bg(dot))
@@ -316,30 +317,32 @@ impl ProxyPage {
         );
         if let Some(identity) = &identity {
             card = card.child(
-                DescriptionList::new()
-                    .columns(1)
-                    .label_width(px(140.))
-                    .item("Subject", identity.subject_cn.clone(), 1)
-                    .item("Generation", format!("#{}", identity.generation), 1)
-                    .item(
-                        "SHA-256",
-                        div()
-                            .font_family(mono)
-                            .text_xs()
-                            .text_color(fg)
-                            .child(identity.formatted_fingerprint.clone())
-                            .into_any_element(),
-                        1,
-                    )
-                    .item(
-                        "Valid",
-                        format!(
-                            "{} → {}",
-                            format_datetime(identity.not_before_ms),
-                            format_datetime(identity.not_after_ms)
+                div().text_sm().child(
+                    DescriptionList::new()
+                        .columns(1)
+                        .label_width(px(140.))
+                        .item("Subject", identity.subject_cn.clone(), 1)
+                        .item("Generation", format!("#{}", identity.generation), 1)
+                        .item(
+                            "SHA-256",
+                            div()
+                                .font_family(mono)
+                                .text_xs()
+                                .text_color(fg)
+                                .child(identity.formatted_fingerprint.clone())
+                                .into_any_element(),
+                            1,
+                        )
+                        .item(
+                            "Valid",
+                            format!(
+                                "{} → {}",
+                                format_datetime(identity.not_before_ms),
+                                format_datetime(identity.not_after_ms)
+                            ),
+                            1,
                         ),
-                        1,
-                    ),
+                ),
             );
         }
         card.when_some(error, |this, error| {
