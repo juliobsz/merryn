@@ -37,8 +37,7 @@ use crate::capture::{
     DEFAULT_MAX_QUEUED_MESSAGES, DEFAULT_STORAGE_STALL_TIMEOUT, StopCause,
 };
 use crate::project::{
-    Project, ProjectError, ProjectId, ProjectInfo, ProjectReader, RecoveryReport,
-    ToolStore,
+    Project, ProjectError, ProjectId, ProjectInfo, ProjectReader, RecoveryReport, ToolStore,
 };
 use crate::trust::leaf::LeafIssuer;
 use crate::trust::{CredentialStore, TrustStatus, evaluate_trust_status};
@@ -135,7 +134,10 @@ impl fmt::Debug for EngineCore {
 impl EngineCore {
     /// The engine-scope writer, or `None` once the engine stopped.
     pub(crate) fn writer(&self) -> Option<CaptureWriter> {
-        self.writer.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.writer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub(crate) fn config(&self) -> Arc<RuntimeConfig> {
@@ -571,8 +573,7 @@ impl Engine {
     /// the writer, finalizes anything still active and returns the project.
     /// Handles keep working only as far as reporting that the engine stopped.
     pub fn shutdown(mut self, cause: StopCause) -> EngineShutdown {
-        self.shut_down(cause)
-            .expect("engine shuts down once")
+        self.shut_down(cause).expect("engine shuts down once")
     }
 
     fn shut_down(&mut self, cause: StopCause) -> Option<EngineShutdown> {
@@ -588,7 +589,9 @@ impl Engine {
         let mut listener_reports = Vec::new();
         for id in ids {
             let core = Arc::clone(&core);
-            if let Some(report) = runtime.block_on(async move { listener::stop(&core, id, cause).await }) {
+            if let Some(report) =
+                runtime.block_on(async move { listener::stop(&core, id, cause).await })
+            {
                 listener_reports.push(report);
             }
         }

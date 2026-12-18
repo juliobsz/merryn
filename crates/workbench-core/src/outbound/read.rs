@@ -231,9 +231,13 @@ mod tests {
     #[test]
     fn content_length_chunked_close_delimited_and_interim() {
         block_on(async {
-            let r = read(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA", false, 100)
-                .await
-                .unwrap();
+            let r = read(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA",
+                false,
+                100,
+            )
+            .await
+            .unwrap();
             assert_eq!((r.status, r.body.as_slice()), (200, &b"abc"[..]));
             let r = read(
                 b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n3;x=1\r\nabc\r\n2\r\nde\r\n0\r\nT: 1\r\n\r\n",
@@ -246,16 +250,24 @@ mod tests {
             assert_eq!(r.reason, "Created");
             assert_eq!(r.body, b"abcde");
             assert!(r.head.starts_with(b"HTTP/1.1 201"));
-            let r = read(b"HTTP/1.0 200 OK\r\n\r\nuntil close", false, 5).await.unwrap();
+            let r = read(b"HTTP/1.0 200 OK\r\n\r\nuntil close", false, 5)
+                .await
+                .unwrap();
             assert_eq!(r.body, b"until");
             assert!(r.truncated);
             let r = read(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", true, 100)
                 .await
                 .unwrap();
             assert!(!r.has_body && r.body.is_empty());
-            assert!(read(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nab", false, 100)
+            assert!(
+                read(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nab",
+                    false,
+                    100
+                )
                 .await
-                .is_err());
+                .is_err()
+            );
             assert!(read(b"", false, 100).await.is_err());
         });
     }

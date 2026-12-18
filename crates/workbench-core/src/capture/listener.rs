@@ -97,8 +97,7 @@ pub(crate) async fn start(
             return Err(CaptureError::Inspection(
                 InspectionConfigError::InvalidUpstream {
                     input: target.upstream_addr().to_string(),
-                    reason: "the upstream origin cannot be the capture listener itself"
-                        .to_string(),
+                    reason: "the upstream origin cannot be the capture listener itself".to_string(),
                 },
             ));
         }
@@ -140,6 +139,7 @@ pub(crate) async fn start(
         listener_id,
         listener_addr: bind_addr,
         invisible: config.invisible,
+        invisible_tls_port: config.invisible_tls_port,
         writer: writer.with_scope(Arc::clone(&scope)),
         shutdown_rx,
         drain_guard,
@@ -198,12 +198,7 @@ pub(crate) async fn stop(
         },
     };
     let failed = core.health.is_failed();
-    let finish = sweep_finish(
-        failed,
-        cause,
-        entry.scope.is_cancelled(),
-        http1::now_ms(),
-    );
+    let finish = sweep_finish(failed, cause, entry.scope.is_cancelled(), http1::now_ms());
     let mut write_error = core.health.first_error();
     let finalized = match core.writer() {
         Some(writer) => match writer.finalize_owner(listener_id, finish).await {

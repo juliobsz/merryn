@@ -211,6 +211,13 @@ macro_rules! define_id {
             pub(crate) const fn from_raw(raw: i64) -> Self {
                 Self(raw)
             }
+
+            /// Rebuilds an ID from [`as_i64`](Self::as_i64), for example the
+            /// `exchange_id` an outbound send returns. An unknown ID only
+            /// reads as not found.
+            pub const fn from_i64(raw: i64) -> Self {
+                Self(raw)
+            }
         }
 
         impl fmt::Display for $name {

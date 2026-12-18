@@ -77,9 +77,7 @@ impl ServerCertVerifier for AcceptAny {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
 
@@ -107,7 +105,12 @@ impl ServerCertVerifier for RejectAll {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
 
     fn verify_tls13_signature(
@@ -116,7 +119,12 @@ impl ServerCertVerifier for RejectAll {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -162,7 +170,10 @@ impl UpstreamTls {
             HostPattern::parse(&entry.host).map_err(|reason| {
                 settings_error(format!("client_certificates[{i}].host"), reason)
             })?;
-            parse_certs(&format!("client_certificates[{i}].cert_pem"), &entry.cert_pem)?;
+            parse_certs(
+                &format!("client_certificates[{i}].cert_pem"),
+                &entry.cert_pem,
+            )?;
             parse_key(&format!("client_certificates[{i}].key_pem"), &entry.key_pem)?;
         }
         Ok(())
@@ -172,7 +183,8 @@ impl UpstreamTls {
         Self::validate(settings)?;
         let mut roots = RootCertStore::empty();
         if settings.tls.trust_native_roots {
-            let (_added, _ignored) = roots.add_parsable_certificates(native_roots().iter().cloned());
+            let (_added, _ignored) =
+                roots.add_parsable_certificates(native_roots().iter().cloned());
         }
         for (i, pem) in settings.tls.extra_roots_pem.iter().enumerate() {
             for cert in parse_certs(&format!("tls.extra_roots_pem[{i}]"), pem)? {
@@ -185,9 +197,12 @@ impl UpstreamTls {
             None
         } else {
             Some(
-                WebPkiServerVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
-                    .build()
-                    .map_err(|e| settings_error("tls", format!("cannot build verifier: {e}")))?,
+                WebPkiServerVerifier::builder_with_provider(
+                    Arc::clone(&roots),
+                    Arc::clone(&provider),
+                )
+                .build()
+                .map_err(|e| settings_error("tls", format!("cannot build verifier: {e}")))?,
             )
         };
         let pair = |identity: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>| -> Result<ConfigPair, SettingsError> {
@@ -234,7 +249,10 @@ impl UpstreamTls {
             let pattern = HostPattern::parse(&entry.host).map_err(|reason| {
                 settings_error(format!("client_certificates[{i}].host"), reason)
             })?;
-            let chain = parse_certs(&format!("client_certificates[{i}].cert_pem"), &entry.cert_pem)?;
+            let chain = parse_certs(
+                &format!("client_certificates[{i}].cert_pem"),
+                &entry.cert_pem,
+            )?;
             let key = parse_key(&format!("client_certificates[{i}].key_pem"), &entry.key_pem)?;
             client_certs.push((pattern, pair(Some((chain, key)))?));
         }
@@ -297,7 +315,11 @@ impl UpstreamTls {
     }
 
     /// Verifies an accepted chain after the fact.
-    fn classify(&self, stream: &TlsStream<TcpStream>, name: &ServerName<'_>) -> UpstreamTrustCategory {
+    fn classify(
+        &self,
+        stream: &TlsStream<TcpStream>,
+        name: &ServerName<'_>,
+    ) -> UpstreamTrustCategory {
         let (_, conn) = stream.get_ref();
         let Some(chain) = conn.peer_certificates() else {
             return UpstreamTrustCategory::InvalidCertificate;
@@ -378,7 +400,11 @@ impl Mitm {
         {
             cache.configs.remove(&oldest);
         }
-        if cache.configs.insert(key.clone(), Arc::clone(&config)).is_none() {
+        if cache
+            .configs
+            .insert(key.clone(), Arc::clone(&config))
+            .is_none()
+        {
             cache.order.push_back(key);
         }
         Ok(config)
