@@ -38,6 +38,15 @@ zeroize = "1.9.2"
 # the origin against explicitly configured roots and hostname.
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+regex = "1.13.2"
+rand = "0.10.5"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+md-5 = "0.11.0"
+flate2 = "1.1.11"
+url = "2.5.9"
 
 # Process-owned record locks and `statfs` mount flags (see `project::storage`).
 [target.'cfg(unix)'.dependencies]
