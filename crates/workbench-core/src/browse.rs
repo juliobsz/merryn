@@ -1321,6 +1321,9 @@ impl BrowseSession {
         let Some(meta) = revision.body.as_ref() else {
             loaded.body = BodyPane::Absent(if is_opaque_tunnel(&loaded.detail.summary) {
                 opaque_tunnel_note(&loaded.detail.summary)
+            } else if is_inspected_tunnel(&loaded.detail.summary) {
+                "Inspected tunnel: the requests inside it are recorded as separate exchanges."
+                    .to_string()
             } else {
                 format!("The {} has no body.", direction_label(direction))
             });
@@ -1580,8 +1583,15 @@ fn push_visible(out: &mut String, s: &str) {
 }
 
 /// Whether `summary` records an opaque `CONNECT` tunnel (metadata only).
-fn is_opaque_tunnel(summary: &ExchangeSummary) -> bool {
-    summary.method == crate::capture::CONNECT_METHOD
+/// An intercepted tunnel carries the scheme of the traffic inside it.
+pub fn is_opaque_tunnel(summary: &ExchangeSummary) -> bool {
+    summary.method == crate::capture::CONNECT_METHOD && summary.scheme.is_none()
+}
+
+/// Whether `summary` records an intercepted `CONNECT` tunnel, whose inner
+/// requests are separate exchanges.
+pub fn is_inspected_tunnel(summary: &ExchangeSummary) -> bool {
+    summary.method == crate::capture::CONNECT_METHOD && summary.scheme.is_some()
 }
 
 /// Body-pane explanation for a `CONNECT` exchange, built only from its state

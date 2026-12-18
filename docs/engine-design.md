@@ -51,3 +51,77 @@ Each capture session owns its own runtime, writer thread and the `Project`. Whil
 | Global finalize sweep | `writer.rs:858-870`, `exchange.rs:1069` | Scope it per listener |
 | Strip `Upgrade`, force `Connection: close` | `http1.rs:46-56, 738` | Relax for WebSocket; reuse one upstream connection per client connection |
 | `is_opaque_tunnel` = any CONNECT | `browse.rs:1583` | Fix the label for inspected rows |
+
+## Engine API
+
+Implemented on branch `ws/f-engine`. Everything below lives in `workbench-core`; pages and tools use it through `WorkbenchCore` or an `EngineHandle`.
+
+### Lifecycle and ownership
+
+- `engine::Engine` owns one multi-threaded Tokio runtime, one long-lived writer thread that owns the `Project`, and one event bus. `WorkbenchCore::engine()` starts it on first use (`start_capture` does too) and returns a cloneable `EngineHandle`; `WorkbenchCore::engine_handle()` returns it only if running. Closing or switching the project stops it (`Engine::shutdown(StopCause)` stops every listener, cancels outbound sends, sweeps anything still active and returns the project).
+- While the engine runs, core write APIs (`begin_exchange`, `save_history_filter`, …) run on the writer thread, and reads go through WAL reader connections, so nothing is refused during capture. Trust jobs (create/regenerate CA) still require every listener to be stopped; they retire an idle engine, so tools must fetch a fresh handle afterwards (`EngineHandle::is_stopped()` tells).
+- After a storage failure every listener stops admission (`EngineEvent::StorageFailed`); stopping the primary listener retires the whole engine so the next start gets a fresh writer.
+- Each listener owns the records it creates. Stopping one listener drains or cancels only its streams and finalizes only its records (`Project::finalize_records`); outbound sends and other listeners are untouched.
+
+### Handle
+
+| Method | Purpose |
+| --- | --- |
+| `start_listener(CaptureConfig)` / `start_listener_blocking` | Bind a listener; returns `ListenerInfo { listener_id, bind_addr, invisible, .. }`. Non-loopback binds need `allow_remote`; `invisible` serves non-proxy-aware clients (plain HTTP by `Host`, TLS by SNI to `invisible_tls_port`). |
+| `stop_listener(id, StopCause)` / `stop_listener_blocking` | Stop one listener; returns its `CaptureStopReport`. |
+| `listeners()` | Running listeners. |
+| `settings()` / `set_settings(ProxySettings)` / `apply_settings` | Read, validate + persist + apply, or apply without persisting. New connections and sends use the new snapshot; bound listeners are not rebound. |
+| `register_hook(Arc<dyn ProxyHooks>) -> HookId` / `unregister_hook` | Hook points (below). |
+| `subscribe() -> EngineEvents` / `wake()` | Event subscription (`recv().await` on any executor) and the core's coalescing wake. |
+| `send_with(OutboundRequest, SendMeta)` and `impl RequestSender` | Outbound sends (below). |
+| `record_derived_revision(DerivedRevision)` | Store an edited message from a tool. |
+| `tool_store()` / `open_reader()` | Tool documents and snapshot reads. |
+| `reload_ca()` | Forget the cached interception CA. |
+
+Async methods return `tokio::sync::oneshot::Receiver`s or boxed futures that need no Tokio context (GPUI can await them). The `*_blocking` variants must not be called from the engine runtime. Tools can add their own `impl EngineHandle` block in their module.
+
+### Settings (`engine::ProxySettings`, serde, persisted at tool-store `proxy.settings/current`)
+
+- `listeners: Vec<ListenerSpec { bind, allow_remote, invisible, invisible_tls_port, auto_start }>` — what the UI offers; `CaptureConfig::from_spec` turns one into a runtime config (the UI decides when to start them).
+- `pass_through: Vec<String>` — host patterns (`example.test`, `*.example.test`, `*`) whose `CONNECT` tunnels are relayed opaquely, storing no content.
+- `upstream_proxy: Option<UpstreamProxy { kind: Http | Socks5, host, port, username, password, bypass }>` — every upstream socket (proxied, tunnels, sends) goes through it; HTTP proxies are always used with `CONNECT` (+ basic auth), SOCKS5 resolves names itself.
+- `dns_overrides: Vec<DnsOverride { host, address }>` — host pattern → IP, applied before connecting (and before the upstream proxy).
+- `client_certificates: Vec<ClientCertificate { host, cert_pem, key_pem }>` — mTLS identity for matching upstream hosts.
+- `tls: TlsOptions { intercept (true), trust_native_roots (true), extra_roots_pem, ignore_upstream_errors (false) }`.
+
+Interception: every `CONNECT` host is intercepted with a leaf from the project CA (bounded per-host cache), unless it matches `pass_through`, `intercept` is off, or the project has no usable CA (then tunnels pass through). Plain HTTP inside a tunnel is served too. Requests in an intercepted session always go to the `CONNECT` authority (the `Host` header does not reroute). `CaptureConfig::inspect` keeps the explicit host → local-origin overrides with their own roots. One upstream connection per client connection is reused for bodiless requests.
+
+Upstream TLS validates against the OS roots plus `extra_roots_pem`. With `ignore_upstream_errors` (proxy) or `SendOptions::ignore_tls_errors` (sends, default on), invalid certificates are accepted and the failure category (`unknown_issuer`, `hostname_mismatch`, `expired`, …) is written into the exchange's terminal reason.
+
+### Events (`engine::EngineEvent`)
+
+`ExchangeRecorded { exchange_id, seq, listener_id, source }`, `ExchangeUpdated { exchange_id }` (response, body bytes, terminal state, derived revision), `ListenerStarted`, `ListenerStopped`, `StorageFailed { message }`, `Error { message }`. `EngineEvents::recv()` yields `Event`, `Lagged(n)` (re-read state) or `Closed`.
+
+### Hooks (`engine::ProxyHooks`)
+
+```rust
+impl ProxyHooks for MyTool {
+    fn name(&self) -> &str { "match-replace" }        // stored as applied_by
+    fn wants_requests(&self) -> bool { true }
+    fn wants_responses(&self) -> bool { false }
+    fn on_request<'a>(&'a self, ctx: &'a HookContext, req: &'a mut ParsedRequest) -> HookFuture<'a> {
+        Box::pin(async move { req.headers.set("X-Test", "1"); HookAction::Continue })
+    }
+}
+```
+
+- Hooks run in registration order on exchanges that start after registration. The request hook runs after the request (body buffered up to `HOOK_BODY_LIMIT` = 8 MiB) is recorded and before anything goes upstream; the response hook after the upstream response is recorded and before anything reaches the client. Larger bodies stream through unhooked.
+- `HookContext { listener_id, exchange_id, client_addr, scheme, host, port }`. Requests have an origin-form target and the original headers (hop-by-hop included); edits are forwarded with hop-by-hop headers stripped and `Content-Length` recomputed. Editing `Host` does not reroute.
+- An edited message is stored as a derived revision (`source_revision_id` → original, `applied_by` = names of the hooks that changed it); the original stays as evidence. `HookAction::Drop` ends the exchange as interrupted with category `other` and answers `502`.
+- A hook may wait forever (intercept). The wait is abandoned and its future dropped when the client disconnects (recorded as `client_cancelled`) or the listener stops (`503`, then the listener's sweep records `shutdown`). Use one `oneshot` per paused item so a decision can only be made once.
+
+### Outbound sender (`outbound`)
+
+`EngineHandle` implements `net::RequestSender`; `send_with(request, SendMeta { source_ref, origin_exchange_id })` adds provenance. Sends run on the engine runtime with or without listeners, through the dialer and upstream TLS settings. Raw mode writes the bytes exactly; normalized mode rewrites absolute-form targets to origin form, adds `Host` and fixes `Content-Length`. Responses are read by `Content-Length`, chunked coding or connection close (interim 1xx skipped), bounded by `max_response_bytes` (then `truncated`/`limit_exceeded`). With `record` set, the exchange (or the failure: connect, TLS, timeout, I/O, protocol) is stored in one transaction with `source = RequestSource::as_str()` and `OutboundResponse::exchange_id` is set (`ExchangeId::from_i64`).
+
+### Storage (schema v5)
+
+- `exchanges.source` (`proxy` by default), `source_ref`, `origin_exchange_id`, `scheme` (`http`/`https`; `NULL` marks an opaque `CONNECT`, an intercepted one carries `https`), index `(source, seq DESC)`. `ExchangeSummary` gains `source` and `scheme`; `browse::is_opaque_tunnel` / `is_inspected_tunnel` label `CONNECT` rows.
+- `message_revisions.method`, `target`, `applied_by` for derived revisions. `Project::record_derived_revision`, `list_revisions(exchange_id)` (also on `ProjectReader` and `WorkbenchCore`).
+- `Project::record_complete_exchange(CompleteExchange)` stores a buffered exchange in one transaction; `begin_exchange_with_origin` sets provenance on streamed ones; `list_exchanges_by_source` and `read_exchange_origin` read it back.
+- Tool store: additive table `tool_documents(collection, id, json, updated_at_ms)`. `ToolStore` (`WorkbenchCore::tool_store()`, `EngineHandle::tool_store()`, `Project::tool_store()`) offers typed `get/put/list/delete/clear` (serde_json) and raw JSON variants, each through a short-lived side connection, so tools can save while capture runs. Name collections after the tool (`intercept.rules`, `fuzzer.attacks`).
