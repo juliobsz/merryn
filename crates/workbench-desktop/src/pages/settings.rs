@@ -39,7 +39,14 @@ impl Render for SettingsPage {
         let pref = state.settings.data.theme;
         let collapsed = state.settings.data.sidebar_collapsed;
         let settings_path = Settings::default_path()
-            .map(|p| p.display().to_string())
+            .map(|p| {
+                match dirs::home_dir()
+                    .and_then(|home| p.strip_prefix(home).ok().map(|r| r.to_path_buf()))
+                {
+                    Some(rel) => format!("~/{}", rel.display()),
+                    None => p.display().to_string(),
+                }
+            })
             .unwrap_or_else(|| "unavailable".into());
         let muted_fg = cx.theme().muted_foreground;
 
@@ -116,15 +123,19 @@ impl Render for SettingsPage {
             .size_full()
             .child(page_header(meta.icon, meta.title, meta.summary, cx))
             .child(
-                div().id("settings-scroll").flex_1().overflow_y_scroll().child(
-                    v_flex()
-                        .max_w(px(760.))
-                        .p_5()
-                        .gap_4()
-                        .child(appearance)
-                        .child(shortcuts)
-                        .child(about),
-                ),
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .max_w(px(760.))
+                            .p_5()
+                            .gap_4()
+                            .child(appearance)
+                            .child(shortcuts)
+                            .child(about),
+                    ),
             )
     }
 }

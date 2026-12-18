@@ -59,6 +59,7 @@ impl Annotate {
         self.drafts.get(key).or_else(|| self.stored.get(key))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn stored(&self, key: &AnnotationKey) -> Option<&Annotation> {
         self.stored.get(key)
     }
@@ -68,14 +69,6 @@ impl Annotate {
         self.drafts
             .get(key)
             .is_some_and(|draft| self.stored.get(key) != Some(draft))
-    }
-
-    pub(crate) fn is_loading(&self, key: &AnnotationKey) -> bool {
-        self.loading.as_ref() == Some(key)
-    }
-
-    pub(crate) fn is_saving(&self) -> bool {
-        self.saving.is_some()
     }
 
     pub(crate) fn error(&self, key: &AnnotationKey) -> Option<&str> {
@@ -185,22 +178,6 @@ impl AppState {
         self.annotate.drafts.remove(&key);
         self.annotate.save_errors.remove(&key);
         cx.notify();
-    }
-
-    /// Saves `annotation` for `exchange_id` directly, e.g. from a context
-    /// menu color choice.
-    pub fn annotate_exchange(
-        &mut self,
-        exchange_id: ExchangeId,
-        annotation: Annotation,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.core.project_info().map(|i| i.id.clone()) else {
-            return;
-        };
-        let key = (project, exchange_id);
-        self.annotate.drafts.insert(key.clone(), annotation.clone());
-        self.start_annotation_save(key, annotation, false, cx);
     }
 
     fn start_annotation_save(

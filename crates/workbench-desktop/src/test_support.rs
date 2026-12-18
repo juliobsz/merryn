@@ -1,14 +1,14 @@
 //! Fixture projects shared by the shell tests and the screenshot harness.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use std::sync::Arc;
 use workbench_core::fixture::{self, DEFAULT_SEED, StoreOptions};
 use workbench_core::{
     Annotation, AnnotationColor, BodyCaptureLayer, FinishExchange, FinishMessage, HeaderFidelity,
     HeaderField, MemoryCredentialStore, NewBody, NewRequest, NewResponse, Project, ScopeKind,
     WorkbenchCore,
 };
-use std::sync::Arc;
 
 /// A stored project in its own temporary directory, removed on drop.
 pub struct Fixture {
@@ -97,10 +97,22 @@ impl Drop for Fixture {
     }
 }
 
+/// Method, host, path, request headers and body, status, response headers and body.
+type Demo<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    &'a [u8],
+    u16,
+    &'a [(&'a str, &'a str)],
+    &'a [u8],
+);
+
 /// Realistic exchanges with JSON, HTML, JavaScript and CSS bodies.
 pub fn store_demo_exchanges(project: &mut Project) {
     let now = 1_766_050_000_000i64;
-    let demo: [(&str, &str, &str, &[(&str, &str)], &[u8], u16, &[(&str, &str)], &[u8]); 5] = [
+    let demo: [Demo; 5] = [
         (
             "GET",
             "shop.example.test",
@@ -171,7 +183,10 @@ pub fn store_demo_exchanges(project: &mut Project) {
         ));
         headers.extend(req_headers.iter().map(|(n, v)| HeaderField::text(*n, *v)));
         if !req_body.is_empty() {
-            headers.push(HeaderField::text("Content-Length", req_body.len().to_string()));
+            headers.push(HeaderField::text(
+                "Content-Length",
+                req_body.len().to_string(),
+            ));
         }
         let started = project
             .begin_exchange(&NewRequest {
@@ -201,7 +216,10 @@ pub fn store_demo_exchanges(project: &mut Project) {
             .iter()
             .map(|(n, v)| HeaderField::text(*n, *v))
             .collect();
-        headers.push(HeaderField::text("Content-Length", resp_body.len().to_string()));
+        headers.push(HeaderField::text(
+            "Content-Length",
+            resp_body.len().to_string(),
+        ));
         let response = project
             .begin_response(
                 started.exchange_id,
@@ -233,9 +251,4 @@ pub fn store_demo_exchanges(project: &mut Project) {
             )
             .unwrap();
     }
-}
-
-/// Path of a file in `dir`.
-pub fn file_in(dir: &Path, name: &str) -> PathBuf {
-    dir.join(name)
 }

@@ -3,7 +3,7 @@
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
-use gpui_kit::component::{StyledExt, ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -13,7 +13,11 @@ use crate::pages::{PAGES, PageGroup, PageId};
 pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> impl IntoElement {
     let state = shell.state.read(cx);
     let collapsed = state.settings.data.sidebar_collapsed;
-    let history_count = state.history_len();
+    let history_count = if state.project_open() {
+        state.snapshot().exchange_count
+    } else {
+        0
+    };
     let listening = state.snapshot().listener.is_listening();
     let theme = cx.theme();
     let (primary, primary_fg, muted_fg, fg) = (
@@ -28,46 +32,46 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
         .collect();
 
     let groups = PageGroup::ALL.iter().map(|group| {
-        let items = PAGES.iter().filter(|meta| meta.group == *group).map(|meta| {
-            let id = meta.id;
-            let badge = match id {
-                PageId::History if history_count > 0 => Some(history_count.to_string()),
-                _ => inbox_counts
-                    .iter()
-                    .find(|(page, _)| *page == id)
-                    .map(|(_, n)| n.to_string()),
-            };
-            let live = id == PageId::Proxy && listening;
-            SidebarMenuItem::new(meta.title)
-                .icon(Icon::new(meta.icon))
-                .active(shell.active == id)
-                .when_some(badge, |item, badge| {
-                    item.suffix(move |_, cx| {
-                        div()
-                            .px_1p5()
-                            .rounded_md()
-                            .text_xs()
-                            .bg(cx.theme().sidebar_accent)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(badge.clone())
+        let items = PAGES
+            .iter()
+            .filter(|meta| meta.group == *group)
+            .map(|meta| {
+                let id = meta.id;
+                let badge = match id {
+                    PageId::History if history_count > 0 => Some(history_count.to_string()),
+                    _ => inbox_counts
+                        .iter()
+                        .find(|(page, _)| *page == id)
+                        .map(|(_, n)| n.to_string()),
+                };
+                let live = id == PageId::Proxy && listening;
+                SidebarMenuItem::new(meta.title)
+                    .icon(Icon::new(meta.icon))
+                    .active(shell.active == id)
+                    .when_some(badge, |item, badge| {
+                        item.suffix(move |_, cx| {
+                            div()
+                                .px_1p5()
+                                .rounded_md()
+                                .text_xs()
+                                .bg(cx.theme().sidebar_accent)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(badge.clone())
+                        })
                     })
-                })
-                .when(live, |item| {
-                    item.suffix(|_, cx| {
-                        div()
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(cx.theme().success)
+                    .when(live, |item| {
+                        item.suffix(|_, cx| {
+                            div().size(px(7.)).rounded_full().bg(cx.theme().success)
+                        })
                     })
-                })
-                .on_click(cx.listener(move |this, _, window, cx| this.show(id, window, cx)))
-        });
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(id, window, cx)))
+            });
         SidebarGroup::new(group.label()).child(SidebarMenu::new().children(items))
     });
 
     Sidebar::new("sidebar")
         .collapsed(collapsed)
-        .w(px(236.))
+        .w(px(224.))
         .header(
             SidebarHeader::new().child(
                 h_flex()

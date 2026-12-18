@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{StyledExt, ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use workbench_core::{ExchangeState, ScopeLabel};
@@ -77,6 +77,7 @@ impl ExchangeTable {
 
     pub fn render(state: &Entity<TableState<ExchangeTable>>) -> DataTable<ExchangeTable> {
         DataTable::new(state)
+            .small()
             .stripe(true)
             .bordered(false)
             .accessibility_label("HTTP history")
@@ -140,16 +141,18 @@ impl TableDelegate for ExchangeTable {
                 .width(px(28.))
                 .resizable(false)
                 .p_0(),
-            Col::Seq => Column::new("seq", "#").width(px(64.)).text_right(),
-            Col::Method => Column::new("method", "Method").width(px(84.)),
-            Col::Host => Column::new("host", "Host").width(px(200.)),
-            Col::Path => Column::new("path", "Path").width(px(360.)),
-            Col::Status => Column::new("status", "Status").width(px(72.)),
-            Col::Length => Column::new("length", "Length").width(px(84.)).text_right(),
-            Col::Mime => Column::new("mime", "MIME").width(px(84.)),
-            Col::Time => Column::new("time", "Time").width(px(80.)),
-            Col::Duration => Column::new("duration", "Duration").width(px(84.)).text_right(),
-            Col::Notes => Column::new("notes", "Notes").width(px(200.)),
+            Col::Seq => Column::new("seq", "#").width(px(56.)).text_right(),
+            Col::Method => Column::new("method", "Method").width(px(76.)),
+            Col::Host => Column::new("host", "Host").width(px(190.)),
+            Col::Path => Column::new("path", "Path").width(px(320.)),
+            Col::Status => Column::new("status", "Status").width(px(64.)),
+            Col::Length => Column::new("length", "Length").width(px(76.)).text_right(),
+            Col::Mime => Column::new("mime", "MIME").width(px(92.)),
+            Col::Time => Column::new("time", "Time").width(px(72.)),
+            Col::Duration => Column::new("duration", "Duration")
+                .width(px(76.))
+                .text_right(),
+            Col::Notes => Column::new("notes", "Notes").width(px(240.)),
         }
     }
 
@@ -220,8 +223,14 @@ impl TableDelegate for ExchangeTable {
                     text_color(method_color_name(&summary.method), cx)
                 })
                 .child(summary.method.clone()),
-            Col::Host => base.font_family(font).truncate().child(summary.authority.clone()),
-            Col::Path => base.font_family(font).truncate().child(summary.path.clone()),
+            Col::Host => base
+                .font_family(font)
+                .truncate()
+                .child(summary.authority.clone()),
+            Col::Path => base
+                .font_family(font)
+                .truncate()
+                .child(summary.path.clone()),
             Col::Status => {
                 let label = cell_text_of(state, row_ix, col).unwrap_or_default();
                 let color = if summary.status_code.is_some() {
@@ -344,8 +353,16 @@ impl TableDelegate for ExchangeTable {
         .separator()
         .item(item("Copy URL", ExchangeAction::CopyUrl, &self.state))
         .item(item("Copy as cURL", ExchangeAction::CopyCurl, &self.state))
-        .item(item("Copy request", ExchangeAction::CopyRequest, &self.state))
-        .item(item("Copy response", ExchangeAction::CopyResponse, &self.state))
+        .item(item(
+            "Copy request",
+            ExchangeAction::CopyRequest,
+            &self.state,
+        ))
+        .item(item(
+            "Copy response",
+            ExchangeAction::CopyResponse,
+            &self.state,
+        ))
         .separator()
         .item(
             PopupMenuItem::new(if marked {
@@ -368,7 +385,10 @@ mod tests {
     fn mime_types_are_shortened() {
         assert_eq!(short_mime("application/json"), "json");
         assert_eq!(short_mime("application/vnd.api+json"), "json");
-        assert_eq!(short_mime("application/x-www-form-urlencoded"), "www-form-urlencoded");
+        assert_eq!(
+            short_mime("application/x-www-form-urlencoded"),
+            "www-form-urlencoded"
+        );
         assert_eq!(short_mime("text/html"), "html");
     }
 }

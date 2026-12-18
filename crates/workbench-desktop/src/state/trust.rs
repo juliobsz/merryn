@@ -8,8 +8,9 @@ use workbench_core::{ExportFormat, TrustStatus};
 use super::{AppState, ToastLevel};
 
 /// Mode of the M3.1 desktop trust smoke run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum TrustSmoke {
+    #[default]
     Off,
     /// Create CA #1, export public PEM, regenerate to CA #2, optionally write
     /// CA #2 public PEM to `export_path`, verify persistence, and clean up.
@@ -225,6 +226,10 @@ impl AppState {
         };
         let fp = identity.formatted_fingerprint.clone();
         cx.write_to_clipboard(ClipboardItem::new_string(fp.clone()));
-        self.toast(ToastLevel::Info, format!("Copied CA SHA-256 fingerprint: {fp}"), cx);
+        self.toast(
+            ToastLevel::Info,
+            format!("Copied CA SHA-256 fingerprint: {fp}"),
+            cx,
+        );
     }
 }

@@ -46,12 +46,6 @@ pub struct SmokePlan {
     pub row: usize,
 }
 
-impl Default for TrustSmoke {
-    fn default() -> Self {
-        Self::Off
-    }
-}
-
 /// Polls `view` every few milliseconds until `done` holds or `limit` passes.
 pub(crate) async fn wait_until(
     view: &WeakEntity<AppState>,
@@ -71,7 +65,6 @@ pub(crate) async fn wait_until(
             .await;
     }
 }
-
 
 fn project_line(project: &ProjectState) -> String {
     match project {
@@ -172,4 +165,3 @@ pub fn start(plan: SmokePlan, window: &mut Window, cx: &mut App) {
     })
     .detach();
 }
-

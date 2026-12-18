@@ -1,7 +1,7 @@
 //! Top bar: page title, project, proxy status and global actions.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, StyledExt, ActiveTheme, Icon, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use workbench_core::{ListenerState, ProjectState};

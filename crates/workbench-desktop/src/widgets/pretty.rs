@@ -225,7 +225,9 @@ pub fn pretty_markup(text: &str) -> String {
                 // Keep raw text elements verbatim up to their end tag.
                 let close = format!("</{name}");
                 let body_end = rest.to_ascii_lowercase().find(&close).unwrap_or(rest.len());
-                let after = rest[body_end..].find('>').map_or(rest.len(), |e| body_end + e + 1);
+                let after = rest[body_end..]
+                    .find('>')
+                    .map_or(rest.len(), |e| body_end + e + 1);
                 let mut line = tag.to_string();
                 line.push_str(&rest[..after]);
                 push_line(&mut out, depth, &line);
@@ -286,7 +288,10 @@ mod tests {
 
     #[test]
     fn detection_prefers_content_type_then_sniffs() {
-        assert_eq!(detect(Some("application/json; charset=utf-8"), b"x"), ContentKind::Json);
+        assert_eq!(
+            detect(Some("application/json; charset=utf-8"), b"x"),
+            ContentKind::Json
+        );
         assert_eq!(detect(None, b"  [1]"), ContentKind::Json);
         assert_eq!(detect(None, b"<!DOCTYPE html><html>"), ContentKind::Html);
         assert_eq!(detect(None, b"<?xml version='1.0'?><a/>"), ContentKind::Xml);

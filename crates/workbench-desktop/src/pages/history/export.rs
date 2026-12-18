@@ -4,7 +4,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use workbench_core::TrafficExportFormat;
@@ -105,18 +105,15 @@ impl Render for ExportPanel {
                 .when(selected, |b| b.primary())
                 .when(!selected, |b| b.outline())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.set_export_format(format, cx));
+                    this.state
+                        .update(cx, |s, cx| s.set_export_format(format, cx));
                 }))
         };
 
         let summary = plan.as_ref().map(|plan| {
             let preview = plan.preview();
             let count = preview.exchange_ids.len();
-            let hidden = preview
-                .headers
-                .iter()
-                .filter(|h| !h.value_emitted)
-                .count();
+            let hidden = preview.headers.iter().filter(|h| !h.value_emitted).count();
             format!(
                 "{count} exchange{} · {} · {} · {} field{} · {} sensitive header{} withheld",
                 if count == 1 { "" } else { "s" },

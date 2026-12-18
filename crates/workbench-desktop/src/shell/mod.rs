@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::pages::PageId;
+use crate::pages::{PageId, history};
 use crate::state::{AppEvent, AppState, ToastLevel};
 
 actions!(
@@ -126,26 +126,36 @@ impl Shell {
 
     /// Shows `page`, building it on first use.
     pub fn show(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pages.contains_key(&page) {
-            let view = (page.meta().build)(page, window, cx);
-            self.pages.insert(page, view);
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.pages.entry(page) {
+            slot.insert((page.meta().build)(page, window, cx));
         }
         self.active = page;
         cx.notify();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn active(&self) -> PageId {
         self.active
     }
 
     /// Whether `page` has been built.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_built(&self, page: PageId) -> bool {
         self.pages.contains_key(&page)
     }
 
     /// The built view of `page`, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn page_view(&self, page: PageId) -> Option<&AnyView> {
         self.pages.get(&page)
+    }
+
+    fn history_page(&self) -> Option<Entity<history::HistoryPage>> {
+        self.pages
+            .get(&PageId::History)?
+            .clone()
+            .downcast::<history::HistoryPage>()
+            .ok()
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -218,6 +228,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &GoToProxy, window, cx| {
                 this.show(PageId::Proxy, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &history::FocusFilter, window, cx| {
+                this.show(PageId::History, window, cx);
+                if let Some(page) = this.history_page() {
+                    page.update(cx, |page, cx| page.focus_filter(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &history::OpenExport, window, cx| {
+                this.show(PageId::History, window, cx);
+                history::export::open(window, cx);
+            }))
             .child(sidebar::render(self, window, cx))
             .child(
                 v_flex()
@@ -225,14 +245,7 @@ impl Render for Shell {
                     .min_w_0()
                     .h_full()
                     .child(top_bar::render(self, window, cx))
-                    .child(
-                        div()
-                            .id("page")
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .children(page),
-                    )
+                    .child(div().id("page").flex_1().min_h_0().w_full().children(page))
                     .child(status_bar::render(self, cx)),
             )
             .children(smoke)

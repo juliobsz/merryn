@@ -1,7 +1,7 @@
 //! Two-column name/value table (headers, parameters, cookies).
 
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{StyledExt, ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -55,7 +55,11 @@ impl TableDelegate for KvDelegate {
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let (name, value) = self.rows.get(row_ix)?;
-        Some(if col_ix == 0 { name.clone() } else { value.clone() })
+        Some(if col_ix == 0 {
+            name.clone()
+        } else {
+            value.clone()
+        })
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
@@ -103,6 +107,9 @@ impl KvTable {
     }
 
     pub fn render(&self) -> DataTable<KvDelegate> {
-        DataTable::new(&self.state).stripe(true).bordered(false)
+        DataTable::new(&self.state)
+            .small()
+            .stripe(true)
+            .bordered(false)
     }
 }

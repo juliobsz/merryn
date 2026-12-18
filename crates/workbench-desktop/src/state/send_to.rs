@@ -125,7 +125,10 @@ pub fn curl_command(detail: &ExchangeDetail, body: Option<&LoadedBody>) -> Strin
     let mut out = format!("curl -X {} {}", detail.summary.method, shell_quote(&url));
     for header in &detail.request.headers {
         let name = header.name.to_ascii_lowercase();
-        if matches!(name.as_str(), "host" | "content-length" | "proxy-connection") {
+        if matches!(
+            name.as_str(),
+            "host" | "content-length" | "proxy-connection"
+        ) {
             continue;
         }
         let value = String::from_utf8_lossy(&header.value);
@@ -220,9 +223,12 @@ impl AppState {
                 self.navigate(page, cx);
             }
             ExchangeAction::CopyUrl => copy(url, "the URL", self, cx),
-            ExchangeAction::CopyCurl => {
-                copy(curl_command(detail, request.as_ref()), "the request as cURL", self, cx)
-            }
+            ExchangeAction::CopyCurl => copy(
+                curl_command(detail, request.as_ref()),
+                "the request as cURL",
+                self,
+                cx,
+            ),
             ExchangeAction::CopyRequest => copy(request_text, "the request", self, cx),
             ExchangeAction::CopyResponse => match response_text {
                 Some(text) => copy(text, "the response", self, cx),
@@ -240,7 +246,10 @@ mod tests {
     fn urls_guess_tls_ports_and_drop_default_ports() {
         assert_eq!(exchange_url("a.test:443", "/x"), "https://a.test/x");
         assert_eq!(exchange_url("a.test:80", "/x?y"), "http://a.test/x?y");
-        assert_eq!(exchange_url("127.0.0.1:8080", "/"), "http://127.0.0.1:8080/");
+        assert_eq!(
+            exchange_url("127.0.0.1:8080", "/"),
+            "http://127.0.0.1:8080/"
+        );
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }
