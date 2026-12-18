@@ -239,7 +239,7 @@ pub enum ProjectError {
 }
 
 impl ProjectError {
-    fn io(path: &Path, operation: &'static str, source: io::Error) -> Self {
+    pub(crate) fn io(path: &Path, operation: &'static str, source: io::Error) -> Self {
         Self::Io {
             path: path.to_path_buf(),
             operation,

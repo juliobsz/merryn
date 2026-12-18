@@ -47,6 +47,9 @@ sha2 = "0.11.3"
 md-5 = "0.11.0"
 flate2 = "1.1.11"
 url = "2.5.9"
+tokio-socks = "0.5.3"
+rustls-native-certs = "0.8.5"
+httparse = "1.10.1"
 
 # Process-owned record locks and `statfs` mount flags (see `project::storage`).
 [target.'cfg(unix)'.dependencies]

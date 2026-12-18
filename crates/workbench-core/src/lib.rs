@@ -1,8 +1,8 @@
 //! Headless core library for the HTTP inspection workbench.
 //!
 //! This crate owns UI-independent domain state, notifications, local project
-//! storage ([`project`]), paged history browsing ([`browse`]), explicit
-//! loopback HTTP/1.1 capture ([`capture`]) and the deterministic synthetic
+//! storage ([`project`]), paged history browsing ([`browse`]), the shared
+//! proxy engine ([`engine`], [`capture`], [`outbound`]) and the deterministic synthetic
 //! release fixture ([`fixture`]), and must stay runnable in test and future
 //! CLI processes with no windowing or display server.
 
@@ -10,11 +10,13 @@ pub mod automation;
 pub mod body_search;
 pub mod browse;
 pub mod capture;
+pub mod engine;
 pub mod export;
 pub mod fixture;
 pub mod https_fixture;
 pub mod net;
 pub mod oast;
+pub mod outbound;
 pub mod project;
 pub mod scope;
 pub mod tools;
@@ -28,6 +30,15 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(any(test, feature = "test-faults"))]
 pub use capture::StorageFaults;
+pub use engine::{
+    Engine, EngineEvent, EngineEventRecv, EngineEvents, EngineHandle, EngineOptions,
+    EngineShutdown, HookAction, HookContext, HookId, ListenerInfo, ProxyHooks, ProxySettings,
+};
+pub use outbound::SendMeta;
+pub use project::{
+    CompleteExchange, CompleteResponse, DerivedRevision, ExchangeOrigin, RecordedExchange,
+    ToolDocument, ToolStore, ToolStoreError,
+};
 pub use capture::{
     CaptureConfig, CaptureError, CaptureEvent, CaptureSessionInfo, CaptureStartJob,
     CaptureStartOutcome, CaptureStopJob, CaptureStopOutcome, CaptureStopReport, CaptureWake,
@@ -69,7 +80,6 @@ pub use export::{
     is_sensitive_header, prepare_export,
 };
 
-use capture::ActiveCapture;
 use project::ScopeChange;
 
 /// A project lifecycle step that blocks on disk I/O.
@@ -88,7 +98,9 @@ pub enum ProjectAction {
 #[must_use = "run the job and pass its outcome to `finish_project_job`"]
 pub struct ProjectJob {
     previous: Option<Project>,
-    active_capture: Option<ActiveCapture>,
+    /// Running engine of the outgoing project, with the core session and
+    /// engine listener IDs of the primary listener.
+    engine: Option<(Engine, Option<(u64, u64)>)>,
     credential_store: Arc<dyn CredentialStore>,
     action: ProjectAction,
     /// Claim gate of the outgoing project, shut before it closes.
@@ -106,10 +118,21 @@ impl ProjectJob {
         if let Some(gate) = &self.claim_gate {
             gate.shut();
         }
-        let (stopped_capture, previous) = match self.active_capture {
-            Some(capture) => {
-                let (project, report) = capture.stop(StopCause::ProjectClosed);
-                (Some(report), Some(project))
+        let (stopped_capture, previous) = match self.engine {
+            Some((engine, primary)) => {
+                let shutdown = engine.shutdown(StopCause::ProjectClosed);
+                let report = primary.and_then(|(session, listener)| {
+                    shutdown
+                        .listener_reports
+                        .iter()
+                        .find(|r| r.session_id == listener)
+                        .cloned()
+                        .map(|mut report| {
+                            report.session_id = session;
+                            report
+                        })
+                });
+                (report, Some(shutdown.project))
             }
             None => (None, self.previous),
         };
@@ -490,7 +513,11 @@ pub struct WorkbenchCore {
     /// Latest capture listener bind or runtime failure, kept visible after stop.
     listener_error: Option<String>,
     next_capture_session: u64,
-    capture: Option<ActiveCapture>,
+    /// The shared engine, started on first network use; it owns the project
+    /// while it runs.
+    engine: Option<Engine>,
+    /// Core session and engine listener IDs of the primary listener.
+    primary: Option<(u64, u64)>,
     /// Session whose failure was already announced, so Stop does not repeat it.
     failure_reported: Option<u64>,
     /// Report of the most recently stopped capture session.
@@ -570,7 +597,8 @@ impl WorkbenchCore {
             listener: ListenerState::Stopped,
             listener_error: None,
             next_capture_session: 0,
-            capture: None,
+            engine: None,
+            primary: None,
             failure_reported: None,
             last_stop: None,
             filter_query: String::new(),
@@ -638,10 +666,137 @@ impl WorkbenchCore {
     /// `host:port` of each HTTPS host the running session inspects; empty
     /// when no session runs or every tunnel passes through opaquely.
     pub fn inspected_hosts(&self) -> Vec<String> {
-        self.capture
-            .as_ref()
-            .map(|c| c.info().inspected_hosts)
+        let (Some(engine), Some((_, listener))) = (&self.engine, self.primary) else {
+            return Vec::new();
+        };
+        engine
+            .handle()
+            .listeners()
+            .into_iter()
+            .find(|l| l.listener_id == listener)
+            .map(|l| l.inspected_hosts)
             .unwrap_or_default()
+    }
+
+    /// The running engine, if one was started for the open project.
+    pub fn engine_handle(&self) -> Option<EngineHandle> {
+        self.engine.as_ref().map(Engine::handle)
+    }
+
+    /// The open project's engine, starting it on first use. The engine then
+    /// owns the project until it closes; core APIs keep working through it.
+    pub fn engine(&mut self) -> Result<EngineHandle, ProjectError> {
+        self.ensure_engine(EngineOptions::default())
+    }
+
+    fn ensure_engine(&mut self, options: EngineOptions) -> Result<EngineHandle, ProjectError> {
+        if let Some(running) = self.project_job.as_ref().or(self.trust_job.as_ref()) {
+            return Err(ProjectError::ActionInProgress {
+                running: running.clone(),
+            });
+        }
+        if let Some(engine) = &self.engine {
+            #[cfg(any(test, feature = "test-faults"))]
+            if let Some(faults) = options.faults.clone() {
+                engine.set_faults(faults);
+            }
+            return Ok(engine.handle());
+        }
+        let project = self.project.take().ok_or(ProjectError::NoOpenProject)?;
+        match Engine::start(project, options, Arc::clone(&self.credential_store)) {
+            Ok(engine) => {
+                let handle = engine.handle();
+                self.engine = Some(engine);
+                Ok(handle)
+            }
+            Err((project, err)) => {
+                let path = project.info().path.clone();
+                self.project = Some(project);
+                Err(ProjectError::io(&path, "start the engine for", err))
+            }
+        }
+    }
+
+    /// Stops an engine without running listeners and takes the project back.
+    fn retire_idle_engine(&mut self) -> bool {
+        let Some(engine) = &self.engine else {
+            return true;
+        };
+        if !engine.handle().listeners().is_empty() {
+            return false;
+        }
+        let engine = self.engine.take().expect("checked above");
+        let shutdown = engine.shutdown(StopCause::Stop);
+        self.project = Some(shutdown.project);
+        true
+    }
+
+    /// Runs `f` on the open project: directly, or on the engine's writer
+    /// thread while the engine owns it.
+    fn with_project<R, F>(&mut self, f: F) -> Result<R, ProjectError>
+    where
+        F: FnOnce(&mut Project) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        if let Some(running) = &self.project_job {
+            return Err(ProjectError::ActionInProgress {
+                running: running.clone(),
+            });
+        }
+        if let Some(running) = &self.trust_job {
+            return Err(ProjectError::ActionInProgress {
+                running: running.clone(),
+            });
+        }
+        if let Some(project) = self.project.as_mut() {
+            return Ok(f(project));
+        }
+        match &self.engine {
+            Some(engine) => engine.handle().exec_blocking(f),
+            None => Err(ProjectError::NoOpenProject),
+        }
+    }
+
+    /// Exchanges produced by one tool (`proxy`, `replay`, …).
+    pub fn list_exchanges_by_source(
+        &self,
+        source: &str,
+        order: ListOrder,
+        limit: Option<usize>,
+        cursor_seq: Option<i64>,
+    ) -> Result<Vec<ExchangeSummary>, ProjectError> {
+        match &self.project {
+            Some(project) if self.project_job.is_none() => {
+                project.list_exchanges_by_source(source, order, limit, cursor_seq)
+            }
+            _ => self
+                .open_reader()?
+                .list_exchanges_by_source(source, order, limit, cursor_seq),
+        }
+    }
+
+    /// Every revision (original and derived) of one exchange.
+    pub fn list_revisions(
+        &self,
+        exchange_id: ExchangeId,
+    ) -> Result<Vec<MessageRevision>, ProjectError> {
+        match &self.project {
+            Some(project) if self.project_job.is_none() => project.list_revisions(exchange_id),
+            _ => self.open_reader()?.list_revisions(exchange_id),
+        }
+    }
+
+    /// Typed JSON document store of the open project, for tool state.
+    pub fn tool_store(&self) -> Result<ToolStore, ProjectError> {
+        if let Some(running) = &self.project_job {
+            return Err(ProjectError::ActionInProgress {
+                running: running.clone(),
+            });
+        }
+        self.open_project_info
+            .as_ref()
+            .map(ToolStore::for_info)
+            .ok_or(ProjectError::NoOpenProject)
     }
 
     /// Report of the most recently stopped capture session, if any.
@@ -778,9 +933,14 @@ impl WorkbenchCore {
             self.status_line = err.to_string();
             return Err(err);
         }
-        if self.listener != ListenerState::Stopped {
+        if self.listener != ListenerState::Stopped || !self.retire_idle_engine() {
+            let label = if self.listener == ListenerState::Stopped {
+                "A listener is running".to_string()
+            } else {
+                self.listener.label()
+            };
             let err = TrustError::ActionInProgress {
-                running: format!("{} (stop capture first)", self.listener.label()),
+                running: format!("{label} (stop capture first)"),
             };
             self.trust_error = Some(err.to_string());
             self.status_line = err.to_string();
@@ -937,8 +1097,7 @@ impl WorkbenchCore {
     /// deterministic partial-failure rollback tests.
     #[cfg(any(test, feature = "test-faults"))]
     pub fn fail_next_ca_store_for_test(&mut self) -> Result<(), ProjectError> {
-        self.project_mut()?.fail_next_ca_store_for_test();
-        Ok(())
+        self.with_project(|p| p.fail_next_ca_store_for_test())
     }
 
     /// Starts one explicit loopback HTTP/1.1 capture listener for the open
@@ -1010,7 +1169,17 @@ impl WorkbenchCore {
             self.status_line = msg;
             return Err(err);
         }
-        let project = self.project.take().ok_or(CaptureError::NoOpenProject)?;
+        let engine = self
+            .ensure_engine(EngineOptions::from_capture(&config))
+            .map_err(|err| match err {
+                ProjectError::NoOpenProject => CaptureError::NoOpenProject,
+                ProjectError::ActionInProgress { running } => {
+                    CaptureError::ProjectActionInProgress { running }
+                }
+                other => CaptureError::RuntimeInit {
+                    source: std::io::Error::other(other.to_string()),
+                },
+            })?;
         self.next_capture_session = self.next_capture_session.saturating_add(1);
         let session_id = self.next_capture_session;
         self.listener = ListenerState::Starting {
@@ -1018,12 +1187,7 @@ impl WorkbenchCore {
             requested_addr: config.bind_addr,
         };
         self.status_line = format!("Starting HTTP/1.1 listener on {}…", config.bind_addr);
-        Ok(CaptureStartJob {
-            session_id,
-            config,
-            project,
-            credential_store: Arc::clone(&self.credential_store),
-        })
+        Ok(CaptureStartJob { engine, config })
     }
 
     /// Applies the outcome of a [`CaptureStartJob`]. On bind failure, restores
@@ -1033,15 +1197,21 @@ impl WorkbenchCore {
         &mut self,
         outcome: CaptureStartOutcome,
     ) -> Result<CaptureSessionInfo, CaptureError> {
+        let session_id = self.listener.session_id().unwrap_or(self.next_capture_session);
         match outcome.result {
-            Ok(active) => {
-                let info = active.info();
+            Ok(listener) => {
+                let info = CaptureSessionInfo {
+                    session_id,
+                    project_id: outcome.project_id,
+                    bind_addr: listener.bind_addr,
+                    inspected_hosts: listener.inspected_hosts,
+                };
+                self.primary = Some((session_id, listener.listener_id));
                 self.listener = ListenerState::Listening {
-                    session_id: info.session_id,
+                    session_id,
                     bind_addr: info.bind_addr,
                 };
                 self.listener_error = None;
-                self.capture = Some(active);
                 self.status_line = format!(
                     "Listening on http://{} (HTTP/1.1 loopback proxy).",
                     info.bind_addr
@@ -1052,14 +1222,14 @@ impl WorkbenchCore {
                 });
                 Ok(info)
             }
-            Err((project, err)) => {
-                self.project = Some(project);
+            Err(err) => {
+                let _ = outcome.requested;
                 self.listener = ListenerState::Stopped;
                 let msg = err.to_string();
                 self.listener_error = Some(msg.clone());
                 self.status_line = msg.clone();
                 self.push_notification(CoreNotification::ListenerFailed {
-                    session_id: outcome.session_id,
+                    session_id,
                     message: msg,
                 });
                 Err(err)
@@ -1099,16 +1269,33 @@ impl WorkbenchCore {
                 let session_id = *session_id;
                 let bind_addr = *bind_addr;
                 let _ = self.poll_capture_events();
-                let capture = self
-                    .capture
+                let (_, listener_id) = self
+                    .primary
                     .take()
-                    .expect("listening or failed state owns ActiveCapture");
+                    .expect("listening or failed state has a primary listener");
+                let engine = self
+                    .engine
+                    .as_ref()
+                    .expect("a listening core owns an engine")
+                    .handle();
+                // After a storage failure the engine is retired with the
+                // listener; the next start gets a fresh writer.
+                let retire = if engine.storage_failed() {
+                    self.engine.take()
+                } else {
+                    None
+                };
                 self.listener = ListenerState::Stopping {
                     session_id,
                     bind_addr,
                 };
                 self.status_line = format!("Stopping HTTP/1.1 listener on {bind_addr}…");
-                Ok(Some(CaptureStopJob { capture }))
+                Ok(Some(CaptureStopJob {
+                    engine,
+                    listener_id,
+                    bind_addr,
+                    retire,
+                }))
             }
         }
     }
@@ -1117,9 +1304,22 @@ impl WorkbenchCore {
     /// ownership, refreshing the exchange count, and keeping any write error
     /// visible.
     pub fn finish_stop_capture(&mut self, outcome: CaptureStopOutcome) -> CaptureStopReport {
-        let CaptureStopOutcome { project, report } = outcome;
-        self.exchange_count = project.exchange_count().unwrap_or(self.exchange_count);
-        self.project = Some(project);
+        let CaptureStopOutcome {
+            mut report,
+            retired,
+        } = outcome;
+        if let Some(session_id) = self.listener.session_id() {
+            report.session_id = session_id;
+        }
+        if let Some(retired) = retired {
+            if report.write_error.is_none() {
+                report.write_error = retired.write_error.clone();
+            }
+            self.project = Some(retired.project);
+        }
+        if let Ok(count) = self.exchange_count() {
+            self.exchange_count = count;
+        }
         self.listener = ListenerState::Stopped;
         self.apply_stop_report(&report);
         self.status_line = match report.notice() {
@@ -1154,26 +1354,25 @@ impl WorkbenchCore {
     /// Takes the coalescing wake handle for the currently active capture
     /// session so a UI can wait for committed updates without polling.
     pub fn take_capture_wake(&mut self) -> Option<CaptureWake> {
-        self.capture.as_mut().and_then(ActiveCapture::take_wake)
+        self.engine.as_ref().map(|engine| engine.handle().wake())
     }
 
     /// Drains committed capture events from the active session into core
     /// notifications, ignoring any late event from a previous session or
     /// project. Returns whether any events arrived.
     pub fn poll_capture_events(&mut self) -> bool {
-        let Some(active) = self.capture.as_ref() else {
+        let Some(engine) = self.engine.as_ref().map(Engine::handle) else {
             return false;
         };
-        let expected_session = active.info().session_id;
-        let expected_project = active.info().project_id;
-        let session_failed = active.is_failed();
-        let (events, dropped) = active.drain_events();
-        if session_failed
+        let expected_project = engine.project_id().clone();
+        let storage_failed = engine.storage_failed();
+        let (events, dropped) = engine.drain_events();
+        let primary_session = self.primary.map(|(session, _)| session);
+        if storage_failed
             && let ListenerState::Listening {
                 session_id,
                 bind_addr,
             } = self.listener
-            && session_id == expected_session
         {
             self.listener = ListenerState::Failed {
                 session_id,
@@ -1181,17 +1380,19 @@ impl WorkbenchCore {
             };
         }
         if events.is_empty() && dropped == 0 {
-            return session_failed && self.failure_reported != Some(expected_session);
+            return storage_failed
+                && primary_session.is_some()
+                && self.failure_reported != primary_session;
         }
         let mut saw_recorded = false;
         for event in events {
             match event {
-                CaptureEvent::ExchangeRecorded {
-                    session_id,
+                EngineEvent::ExchangeRecorded {
                     project_id,
                     exchange_id,
                     seq,
-                } if session_id == expected_session && project_id == expected_project => {
+                    ..
+                } if project_id == expected_project => {
                     saw_recorded = true;
                     self.exchange_count = self.exchange_count.saturating_add(1);
                     self.push_notification(CoreNotification::ExchangeRecorded {
@@ -1200,24 +1401,24 @@ impl WorkbenchCore {
                         seq,
                     });
                 }
-                CaptureEvent::ExchangeUpdated {
-                    session_id,
+                EngineEvent::ExchangeUpdated {
                     project_id,
                     exchange_id,
-                } if session_id == expected_session && project_id == expected_project => {
+                } if project_id == expected_project => {
                     self.push_notification(CoreNotification::ExchangeUpdated {
                         project_id,
                         exchange_id,
                     });
                 }
-                CaptureEvent::SessionFailed {
-                    session_id,
+                EngineEvent::StorageFailed {
                     project_id,
                     message,
-                } if session_id == expected_session && project_id == expected_project => {
+                } if project_id == expected_project => {
                     self.listener_error = Some(message.clone());
                     self.status_line = message.clone();
-                    if self.failure_reported != Some(session_id) {
+                    if let Some(session_id) = primary_session
+                        && self.failure_reported != Some(session_id)
+                    {
                         self.failure_reported = Some(session_id);
                         self.push_notification(CoreNotification::ListenerFailed {
                             session_id,
@@ -1226,7 +1427,8 @@ impl WorkbenchCore {
                     }
                 }
                 _ => {
-                    // Late event from an earlier session or project; ignore.
+                    // Listener transitions of non-primary listeners and late
+                    // events are not core notifications.
                 }
             }
         }
@@ -1309,16 +1511,18 @@ impl WorkbenchCore {
         if self.open_project_info.is_some() || !matches!(action, ProjectAction::Close) {
             self.status_line = activity.clone();
         }
-        let active_capture = if let Some(capture) = self.capture.take() {
-            let info = capture.info();
+        let primary = self.primary.take();
+        if let (Some(_), Some(session_id), Some(bind_addr)) = (
+            primary,
+            self.listener.session_id(),
+            self.listener.bind_addr(),
+        ) {
             self.listener = ListenerState::Stopping {
-                session_id: info.session_id,
-                bind_addr: info.bind_addr,
+                session_id,
+                bind_addr,
             };
-            Some(capture)
-        } else {
-            None
-        };
+        }
+        let engine = self.engine.take().map(|engine| (engine, primary));
         self.project_job = Some(activity);
         self.open_project_info = None;
         self.last_recovery_report = None;
@@ -1329,7 +1533,7 @@ impl WorkbenchCore {
         self.exchange_count = 0;
         Ok(ProjectJob {
             previous: self.project.take(),
-            active_capture,
+            engine,
             credential_store: Arc::clone(&self.credential_store),
             action,
             claim_gate: self.claim_gate.take(),
@@ -1464,7 +1668,8 @@ impl WorkbenchCore {
 
     /// Starts a new active connection record in the open project.
     pub fn begin_connection(&mut self, spec: &NewConnection) -> Result<ConnectionId, ProjectError> {
-        self.project_mut()?.begin_connection(spec)
+        let spec = spec.clone();
+        self.with_project(move |p| p.begin_connection(&spec))?
     }
 
     /// Finalizes an active connection record in the open project.
@@ -1474,16 +1679,16 @@ impl WorkbenchCore {
         state: ConnectionState,
         ended_at_ms: Option<i64>,
     ) -> Result<(), ProjectError> {
-        self.project_mut()?
-            .finish_connection(id, state, ended_at_ms)
+        self.with_project(move |p| p.finish_connection(id, state, ended_at_ms))?
     }
 
     /// Starts a new exchange with its request metadata, ordered headers and
     /// optional streaming request body, emitting a bounded notification after commit.
     pub fn begin_exchange(&mut self, req: &NewRequest) -> Result<StartedExchange, ProjectError> {
-        let project = self.project_mut()?;
-        let project_id = project.info().id.clone();
-        let started = project.begin_exchange(req)?;
+        let req = req.clone();
+        let (project_id, started) =
+            self.with_project(move |p| (p.info().id.clone(), p.begin_exchange(&req)))?;
+        let started = started?;
         self.exchange_count = self.exchange_count.saturating_add(1);
         self.push_notification(CoreNotification::ExchangeRecorded {
             project_id,
@@ -1500,9 +1705,11 @@ impl WorkbenchCore {
         exchange_id: ExchangeId,
         resp: &NewResponse,
     ) -> Result<StartedResponse, ProjectError> {
-        let project = self.project_mut()?;
-        let project_id = project.info().id.clone();
-        let started = project.begin_response(exchange_id, resp)?;
+        let resp = resp.clone();
+        let (project_id, started) = self.with_project(move |p| {
+            (p.info().id.clone(), p.begin_response(exchange_id, &resp))
+        })?;
+        let started = started?;
         self.push_notification(CoreNotification::ExchangeUpdated {
             project_id,
             exchange_id,
@@ -1517,9 +1724,14 @@ impl WorkbenchCore {
         body_id: BodyId,
         bytes: &[u8],
     ) -> Result<BodyAppendResult, ProjectError> {
-        let project = self.project_mut()?;
-        let project_id = project.info().id.clone();
-        let (result, exchange_id) = project.append_body_bytes_with_exchange(body_id, bytes)?;
+        let bytes = bytes.to_vec();
+        let (project_id, appended) = self.with_project(move |p| {
+            (
+                p.info().id.clone(),
+                p.append_body_bytes_with_exchange(body_id, &bytes),
+            )
+        })?;
+        let (result, exchange_id) = appended?;
         if let Some(exchange_id) = exchange_id {
             self.push_notification(CoreNotification::ExchangeUpdated {
                 project_id,
@@ -1536,9 +1748,11 @@ impl WorkbenchCore {
         revision_id: RevisionId,
         finish: &FinishMessage,
     ) -> Result<ExchangeId, ProjectError> {
-        let project = self.project_mut()?;
-        let project_id = project.info().id.clone();
-        let exchange_id = project.finish_message(revision_id, finish)?;
+        let finish = finish.clone();
+        let (project_id, finished) = self.with_project(move |p| {
+            (p.info().id.clone(), p.finish_message(revision_id, &finish))
+        })?;
+        let exchange_id = finished?;
         self.push_notification(CoreNotification::ExchangeUpdated {
             project_id,
             exchange_id,
@@ -1552,9 +1766,11 @@ impl WorkbenchCore {
         exchange_id: ExchangeId,
         finish: &FinishExchange,
     ) -> Result<(), ProjectError> {
-        let project = self.project_mut()?;
-        let project_id = project.info().id.clone();
-        project.finish_exchange(exchange_id, finish)?;
+        let finish = finish.clone();
+        let (project_id, finished) = self.with_project(move |p| {
+            (p.info().id.clone(), p.finish_exchange(exchange_id, &finish))
+        })?;
+        finished?;
         self.push_notification(CoreNotification::ExchangeUpdated {
             project_id,
             exchange_id,
@@ -1754,29 +1970,10 @@ impl WorkbenchCore {
         self.fail_next_annotation_save = true;
     }
 
-    fn project_mut(&mut self) -> Result<&mut Project, ProjectError> {
-        if let Some(running) = &self.project_job {
-            return Err(ProjectError::ActionInProgress {
-                running: running.clone(),
-            });
-        }
-        if let Some(running) = &self.trust_job {
-            return Err(ProjectError::ActionInProgress {
-                running: running.clone(),
-            });
-        }
-        if self.listener != ListenerState::Stopped {
-            return Err(ProjectError::ActionInProgress {
-                running: self.listener.label(),
-            });
-        }
-        self.project.as_mut().ok_or(ProjectError::NoOpenProject)
-    }
-
     pub fn saved_history_filters(
         &mut self,
     ) -> Result<Vec<project::SavedHistoryFilter>, ProjectError> {
-        self.project_mut()?.saved_history_filters()
+        self.with_project(|p| p.saved_history_filters())?
     }
 
     pub fn save_history_filter(
@@ -1784,11 +1981,13 @@ impl WorkbenchCore {
         name: &str,
         query: &str,
     ) -> Result<project::SavedHistoryFilter, project::SavedFilterError> {
-        self.project_mut()?.save_history_filter(name, query)
+        let (name, query) = (name.to_string(), query.to_string());
+        self.with_project(move |p| p.save_history_filter(&name, &query))?
     }
 
     pub fn remove_history_filter(&mut self, name: &str) -> Result<(), project::SavedFilterError> {
-        self.project_mut()?.remove_history_filter(name)
+        let name = name.to_string();
+        self.with_project(move |p| p.remove_history_filter(&name))?
     }
 
     /// Updates the history filter text and returns the resulting snapshot.
