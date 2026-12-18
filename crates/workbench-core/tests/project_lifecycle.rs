@@ -1607,11 +1607,20 @@ fn create_v2_fixture_with_exchange(path: &Path) -> String {
     project.close().unwrap();
 
     // Downgrade the freshly created database back to genuine schema v2 by
-    // dropping `exchange_annotations` and `project_ca` and setting
-    // `user_version = 2`.
+    // dropping the v5 columns, `exchange_annotations` and `project_ca` and
+    // setting `user_version = 2`.
     let conn = Connection::open(path).unwrap();
     conn.execute_batch(
-        "DROP TABLE exchange_annotations;
+        "DROP INDEX idx_exchanges_source_seq;
+         ALTER TABLE exchanges DROP COLUMN source;
+         ALTER TABLE exchanges DROP COLUMN source_ref;
+         ALTER TABLE exchanges DROP COLUMN origin_exchange_id;
+         ALTER TABLE exchanges DROP COLUMN scheme;
+         ALTER TABLE message_revisions DROP COLUMN method;
+         ALTER TABLE message_revisions DROP COLUMN target;
+         ALTER TABLE message_revisions DROP COLUMN applied_by;
+         DROP TABLE tool_documents;
+         DROP TABLE exchange_annotations;
          DROP TABLE project_ca;
          PRAGMA user_version = 2;
          PRAGMA wal_checkpoint(TRUNCATE);",

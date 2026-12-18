@@ -31,10 +31,12 @@
 mod annotation;
 mod exchange;
 mod inspect;
+mod records;
 mod saved_filters;
 mod scope;
 mod snapshot;
 mod storage;
+mod tool_store;
 pub use saved_filters::{SavedFilterError, SavedHistoryFilter};
 
 use std::fmt;
@@ -61,11 +63,15 @@ pub use exchange::{
     NewRequest, NewResponse, RECOVERY_INTERRUPTED_REASON, ReadStats, RecoveryReport, RevisionId,
     StartedExchange, StartedResponse, TerminalOutcome,
 };
+pub use records::{
+    CompleteExchange, CompleteResponse, DerivedRevision, ExchangeOrigin, RecordedExchange,
+};
 pub use scope::{SCOPE_WRITE_BUSY_WAIT, ScopeError};
 pub(crate) use snapshot::COMPANIONS;
 pub use snapshot::restore_backup;
 pub use storage::{LOCK_SUFFIX, is_user_private};
 pub(crate) use storage::{create_private_new, publish_new};
+pub use tool_store::{ToolDocument, ToolStore, ToolStoreError};
 
 pub(crate) use scope::ScopeChange;
 
@@ -73,6 +79,7 @@ use annotation::{REQUIRED_V4_TABLES, SCHEMA_V4_EXTENSIONS};
 use exchange::{HistoryBounds, REQUIRED_V2_TABLES, ReadCounters, SCHEMA_V2_EXTENSIONS};
 use inspect::Verdict;
 pub(crate) use inspect::sidecar;
+pub(crate) use records::SCHEMA_V5_EXTENSIONS;
 use storage::WriterLock;
 
 use crate::history_filter::HistoryFilter;
@@ -83,7 +90,7 @@ pub(crate) use exchange::{history_query, list_exchanges_query};
 pub const MIN_SUPPORTED_FORMAT_VERSION: u32 = 1;
 
 /// Project schema version written by this build and the newest it opens.
-pub const PROJECT_FORMAT_VERSION: u32 = 4;
+pub const PROJECT_FORMAT_VERSION: u32 = 5;
 
 /// SQLite `application_id` marking a workbench project. Independent of the
 /// product name so a rename never requires migrating saved projects.
@@ -402,6 +409,41 @@ impl fmt::Debug for ProjectReader {
 impl ProjectReader {
     pub fn info(&self) -> &ProjectInfo {
         &self.info
+    }
+
+    /// Exchanges produced by one tool (`source`), ordered by sequence.
+    pub fn list_exchanges_by_source(
+        &self,
+        source: &str,
+        order: ListOrder,
+        limit: Option<usize>,
+        cursor_seq: Option<i64>,
+    ) -> Result<Vec<ExchangeSummary>, ProjectError> {
+        records::list_exchanges_by_source(
+            &self.conn,
+            &self.info.path,
+            source,
+            order,
+            limit,
+            cursor_seq,
+            &self.counters,
+        )
+    }
+
+    /// Every revision of an exchange: originals and derived edits.
+    pub fn list_revisions(
+        &self,
+        exchange_id: ExchangeId,
+    ) -> Result<Vec<MessageRevision>, ProjectError> {
+        exchange::list_revisions(&self.conn, &self.info.path, exchange_id)
+    }
+
+    /// Provenance of one exchange.
+    pub fn read_exchange_origin(
+        &self,
+        exchange_id: ExchangeId,
+    ) -> Result<ExchangeOrigin, ProjectError> {
+        records::read_exchange_origin(&self.conn, &self.info.path, exchange_id)
     }
 
     pub fn exchange_count(&self) -> Result<usize, ProjectError> {
@@ -755,9 +797,94 @@ impl Project {
     }
 
     /// Starts a new exchange with its request metadata, ordered headers and
-    /// optional streaming request body.
+    /// optional streaming request body. Recorded with source `proxy` and a
+    /// scheme derived from its connection.
     pub fn begin_exchange(&mut self, req: &NewRequest) -> Result<StartedExchange, ProjectError> {
-        exchange::begin_exchange(&mut self.conn, &self.info.path, req)
+        exchange::begin_exchange(&mut self.conn, &self.info.path, req, None)
+    }
+
+    /// Like [`begin_exchange`](Self::begin_exchange) with explicit provenance.
+    pub fn begin_exchange_with_origin(
+        &mut self,
+        req: &NewRequest,
+        origin: &ExchangeOrigin,
+    ) -> Result<StartedExchange, ProjectError> {
+        exchange::begin_exchange(&mut self.conn, &self.info.path, req, Some(origin))
+    }
+
+    /// Stores a fully buffered exchange (request, optional response, bodies
+    /// and terminal state) in one transaction.
+    pub fn record_complete_exchange(
+        &mut self,
+        exchange: &CompleteExchange,
+    ) -> Result<RecordedExchange, ProjectError> {
+        records::record_complete_exchange(&mut self.conn, &self.info.path, exchange)
+    }
+
+    /// Stores an edited request or response as a derived revision. The
+    /// original revision stays unchanged as captured evidence.
+    pub fn record_derived_revision(
+        &mut self,
+        derived: &DerivedRevision,
+    ) -> Result<RevisionId, ProjectError> {
+        records::record_derived_revision(&mut self.conn, &self.info.path, derived)
+    }
+
+    /// Every revision of an exchange: originals and derived edits.
+    pub fn list_revisions(
+        &self,
+        exchange_id: ExchangeId,
+    ) -> Result<Vec<MessageRevision>, ProjectError> {
+        exchange::list_revisions(&self.conn, &self.info.path, exchange_id)
+    }
+
+    /// Exchanges produced by one tool (`source`), ordered by sequence.
+    pub fn list_exchanges_by_source(
+        &self,
+        source: &str,
+        order: ListOrder,
+        limit: Option<usize>,
+        cursor_seq: Option<i64>,
+    ) -> Result<Vec<ExchangeSummary>, ProjectError> {
+        records::list_exchanges_by_source(
+            &self.conn,
+            &self.info.path,
+            source,
+            order,
+            limit,
+            cursor_seq,
+            &self.counters,
+        )
+    }
+
+    /// Provenance of one exchange.
+    pub fn read_exchange_origin(
+        &self,
+        exchange_id: ExchangeId,
+    ) -> Result<ExchangeOrigin, ProjectError> {
+        records::read_exchange_origin(&self.conn, &self.info.path, exchange_id)
+    }
+
+    /// Typed JSON document store for tool state.
+    pub fn tool_store(&self) -> ToolStore {
+        ToolStore::for_info(&self.info)
+    }
+
+    /// Finalizes the given exchanges (with their messages and bodies) and
+    /// connections if they are still active, in one transaction.
+    pub fn finalize_records(
+        &mut self,
+        exchanges: &[ExchangeId],
+        connections: &[ConnectionId],
+        finish: &ActiveRecordsFinish,
+    ) -> Result<RecoveryReport, ProjectError> {
+        exchange::finalize_records(
+            &mut self.conn,
+            &self.info.path,
+            exchanges,
+            connections,
+            finish,
+        )
     }
 
     /// Records response metadata, ordered headers and optional streaming
@@ -1425,6 +1552,7 @@ fn attach(
     // under the writer claim without changing the project format.
     exchange::ensure_history_host_index(&conn, display)?;
     saved_filters::ensure_table(&conn, display)?;
+    tool_store::ensure_table(&conn, display)?;
     // Additive organization table; created under the writer claim without
     // changing the project format.
     scope::ensure_table(&conn, display)?;
@@ -1496,6 +1624,7 @@ fn migrate_to_current(
                 "{SCHEMA_V2_EXTENSIONS}
                  {SCHEMA_V3_EXTENSIONS}
                  {SCHEMA_V4_EXTENSIONS}
+                 {SCHEMA_V5_EXTENSIONS}
                  PRAGMA user_version = {PROJECT_FORMAT_VERSION};"
             ))
             .map_err(|err| fail(err.to_string()))?;
@@ -1504,6 +1633,7 @@ fn migrate_to_current(
             tx.execute_batch(&format!(
                 "{SCHEMA_V3_EXTENSIONS}
                  {SCHEMA_V4_EXTENSIONS}
+                 {SCHEMA_V5_EXTENSIONS}
                  PRAGMA user_version = {PROJECT_FORMAT_VERSION};"
             ))
             .map_err(|err| fail(err.to_string()))?;
@@ -1511,6 +1641,14 @@ fn migrate_to_current(
         3 => {
             tx.execute_batch(&format!(
                 "{SCHEMA_V4_EXTENSIONS}
+                 {SCHEMA_V5_EXTENSIONS}
+                 PRAGMA user_version = {PROJECT_FORMAT_VERSION};"
+            ))
+            .map_err(|err| fail(err.to_string()))?;
+        }
+        4 => {
+            tx.execute_batch(&format!(
+                "{SCHEMA_V5_EXTENSIONS}
                  PRAGMA user_version = {PROJECT_FORMAT_VERSION};"
             ))
             .map_err(|err| fail(err.to_string()))?;
@@ -1537,7 +1675,7 @@ fn connect(target: &Path, display: &Path) -> Result<Connection, ProjectError> {
 /// Keeps the `-wal` and `-shm` files on close, so SQLite never recreates them
 /// with the folder's inherited access. With a `journal_size_limit` set (see
 /// `configure`), a clean close still truncates the WAL to zero bytes.
-fn persist_wal(conn: &Connection, display: &Path) -> Result<(), ProjectError> {
+pub(crate) fn persist_wal(conn: &Connection, display: &Path) -> Result<(), ProjectError> {
     use rusqlite::ffi;
     let mut enabled: std::ffi::c_int = 1;
     // SAFETY: `conn` owns a live handle and `enabled` outlives the call.
@@ -1559,7 +1697,7 @@ fn persist_wal(conn: &Connection, display: &Path) -> Result<(), ProjectError> {
     }
 }
 
-fn set_checkpoint_on_close(
+pub(crate) fn set_checkpoint_on_close(
     conn: &Connection,
     enabled: bool,
     display: &Path,
@@ -1610,9 +1748,11 @@ fn initialize(target: &Path, display: &Path) -> Result<(Connection, ProjectInfo)
          {SCHEMA_V1}
          {SCHEMA_V2_EXTENSIONS}
          {SCHEMA_V3_EXTENSIONS}
-         {SCHEMA_V4_EXTENSIONS}"
+         {SCHEMA_V4_EXTENSIONS}
+         {SCHEMA_V5_EXTENSIONS}"
     ))
     .map_err(sql)?;
+    tool_store::ensure_table(&tx, display)?;
     scope::ensure_table(&tx, display)?;
     tx.execute(
         "INSERT INTO project (singleton, project_id, created_at_ms)

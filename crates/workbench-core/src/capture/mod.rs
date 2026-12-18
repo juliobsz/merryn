@@ -46,6 +46,7 @@ use crate::trust::{CredentialStore, TrustStatus, evaluate_trust_status};
 
 #[cfg(any(test, feature = "test-faults"))]
 pub use faults::StorageFaults;
+pub(crate) use http1::now_ms;
 pub use inspect::{InspectionConfigError, InspectionTarget, MAX_UPSTREAM_ROOTS_FILE_BYTES};
 pub use intercept::INSPECTED_PROTOCOL;
 pub(crate) use tunnel::CONNECT_METHOD;
