@@ -47,6 +47,16 @@ sha2 = "0.11.3"
 md-5 = "0.11.0"
 flate2 = "1.1.11"
 url = "2.5.9"
+similar = "2.7.0"
+thiserror = "2"
+roxmltree = "0.21.2"
+data-encoding = "2.11.1"
+crc32fast = "1.5.6"
+hmac = "0.13"
+pem = "4"
+mime = "0.3.18"
+markup5ever = "0.12"
+time = { version = "0.3.55", features = ["formatting"] }
 
 # Process-owned record locks and `statfs` mount flags (see `project::storage`).
 [target.'cfg(unix)'.dependencies]
