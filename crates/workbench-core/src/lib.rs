@@ -6,14 +6,18 @@
 //! release fixture ([`fixture`]), and must stay runnable in test and future
 //! CLI processes with no windowing or display server.
 
+pub mod automation;
 pub mod body_search;
 pub mod browse;
 pub mod capture;
 pub mod export;
 pub mod fixture;
 pub mod https_fixture;
+pub mod net;
+pub mod oast;
 pub mod project;
 pub mod scope;
+pub mod tools;
 pub mod trust;
 
 use std::collections::VecDeque;
