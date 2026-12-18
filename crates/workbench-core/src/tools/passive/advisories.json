@@ -1,0 +1,20 @@
+{
+  "reviewed": "2026-12-18",
+  "source": "https://github.com/advisories/",
+  "entries": [
+    {"package":"jquery","cve":"CVE-2019-11358","ghsa":"GHSA-6c3j-c64m-qhgq","severity":"medium","summary":"Deep extension can modify object prototypes.","ranges":[[[1,1,4],[3,4,0]]]},
+    {"package":"jquery","cve":"CVE-2020-11022","ghsa":"GHSA-gxr4-xjj5-5px2","severity":"medium","summary":"HTML preprocessing can introduce cross-site scripting.","ranges":[[[1,12,0],[3,5,0]]]},
+    {"package":"jquery","cve":"CVE-2020-11023","ghsa":"GHSA-jpcq-cgw6-v4j6","severity":"medium","summary":"DOM insertion of option elements can introduce cross-site scripting.","ranges":[[[1,0,3],[3,5,0]]]},
+    {"package":"angular","cve":"CVE-2019-10768","ghsa":"GHSA-89mq-4x47-5v83","severity":"high","summary":"AngularJS merge operations can modify object prototypes.","ranges":[[[0,0,0],[1,7,9]]]},
+    {"package":"@angular/core","cve":"CVE-2021-4231","ghsa":"GHSA-c75v-2vq8-878f","severity":"medium","summary":"Angular is affected by a cross-site scripting issue.","ranges":[[[0,0,0],[10,2,5]],[[11,0,0],[11,0,5]]]},
+    {"package":"react-dom","cve":"CVE-2018-6341","ghsa":"GHSA-mvjj-gqq2-p4hw","severity":"medium","summary":"React server rendering can emit unsafe markup.","ranges":[[[16,0,0],[16,0,1]],[[16,1,0],[16,1,2]],[[16,2,0],[16,2,1]],[[16,3,0],[16,3,3]],[[16,4,0],[16,4,2]]]},
+    {"package":"vue","cve":"CVE-2024-9506","ghsa":"GHSA-5j4c-8p2g-v4jx","severity":"low","summary":"HTML parsing can consume excessive CPU time.","ranges":[[[2,0,0],[3,0,0]]]},
+    {"package":"bootstrap","cve":"CVE-2019-8331","ghsa":"GHSA-9v3m-8fp8-mj99","severity":"medium","summary":"Tooltip and popover templates can introduce cross-site scripting.","ranges":[[[3,0,0],[3,4,1]],[[4,0,0],[4,3,1]]]},
+    {"package":"lodash","cve":"CVE-2020-8203","ghsa":"GHSA-p6mc-m468-83gw","severity":"high","summary":"Property updates can modify object prototypes.","ranges":[[[3,7,0],[4,17,19]]]},
+    {"package":"lodash","cve":"CVE-2021-23337","ghsa":"GHSA-35jh-r3h4-6jhm","severity":"high","summary":"Template compilation can allow command injection.","ranges":[[[0,0,0],[4,17,21]]]},
+    {"package":"underscore","cve":"CVE-2021-23358","ghsa":"GHSA-cf4h-3jhx-xvhq","severity":"critical","summary":"Template compilation can allow arbitrary code execution.","ranges":[[[1,3,2],[1,12,1]]]},
+    {"package":"moment","cve":"CVE-2022-31129","ghsa":"GHSA-wc69-rhjr-hc9g","severity":"high","summary":"Date parsing can consume excessive CPU time.","ranges":[[[2,18,0],[2,29,4]]]},
+    {"package":"handlebars","cve":"CVE-2021-23369","ghsa":"GHSA-f2jv-r9rf-7988","severity":"critical","summary":"Compiling untrusted templates can allow code execution.","ranges":[[[0,0,0],[4,7,7]]]},
+    {"package":"dompurify","cve":"CVE-2024-47875","ghsa":"GHSA-gx9m-whjm-85jf","severity":"high","summary":"Nested markup can defeat HTML sanitization.","ranges":[[[0,0,0],[2,5,0]],[[3,0,0],[3,1,3]]]}
+  ]
+}
