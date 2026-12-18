@@ -1226,7 +1226,6 @@ impl WorkbenchCore {
                 Ok(info)
             }
             Err(err) => {
-                let _ = outcome.requested;
                 self.listener = ListenerState::Stopped;
                 let msg = err.to_string();
                 self.listener_error = Some(msg.clone());

@@ -2175,9 +2175,20 @@ async fn pump_response_body(
 
     let req_result = finish_req_pump(req_pump_handle, &ctx.writer, req_rev_id).await;
 
-    // A stream the session cancelled (drain expired or storage failed) is
-    // finalized by the writer's sweep with the session's own cause.
-    if ctx.writer.scope().is_cancelled() || matches!(req_result, PumpResult::Cancelled) {
+    // After a storage failure the stream records that failure itself, while
+    // small terminal updates may still commit, whatever cut it off (its own
+    // append, or the cancellation the failure triggered). A stream the
+    // listener cancelled for another reason (drain expired) is finalized by
+    // the listener's sweep with its own cause.
+    if ctx.writer.is_failed() {
+        if resp_outcome == TerminalOutcome::Complete
+            || resp_category != Some(ErrorCategory::StorageError)
+        {
+            resp_outcome = TerminalOutcome::Failed;
+            resp_category = Some(ErrorCategory::StorageError);
+            resp_reason = Some("capture storage failed during response body".to_string());
+        }
+    } else if ctx.writer.scope().is_cancelled() || matches!(req_result, PumpResult::Cancelled) {
         return;
     }
 

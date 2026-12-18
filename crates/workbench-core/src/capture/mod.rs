@@ -414,9 +414,7 @@ pub struct CaptureStartJob {
 
 impl CaptureStartJob {
     pub fn run(self) -> CaptureStartOutcome {
-        let requested = self.config.bind_addr;
         CaptureStartOutcome {
-            requested,
             project_id: self.engine.project_id().clone(),
             result: self.engine.start_listener_blocking(self.config),
         }
@@ -427,7 +425,6 @@ impl CaptureStartJob {
 /// [`WorkbenchCore::finish_start_capture`](crate::WorkbenchCore::finish_start_capture).
 #[derive(Debug)]
 pub struct CaptureStartOutcome {
-    pub(crate) requested: SocketAddr,
     pub(crate) project_id: ProjectId,
     pub(crate) result: Result<ListenerInfo, CaptureError>,
 }
