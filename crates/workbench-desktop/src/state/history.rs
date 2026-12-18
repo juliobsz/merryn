@@ -571,23 +571,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Moves the selection by `delta` rows.
-    pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(browse) = self.browse.as_ref() else {
-            return;
-        };
-        let count = browse.session.row_count();
-        if count == 0 {
-            return;
-        }
-        let next = match browse.session.selected_row() {
-            Some(row) => (row as isize + delta).clamp(0, count as isize - 1) as usize,
-            None => self.history_top.min(count - 1),
-        };
-        self.scroll_request = Some(next);
-        self.select_row(next, cx);
-    }
-
     fn load_selection(&mut self, request: DetailRequest, cx: &mut Context<Self>) {
         let Some(browse) = self.browse.as_mut() else {
             return;

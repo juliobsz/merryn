@@ -26,20 +26,15 @@ use workbench_core::https_fixture::{
 };
 use workbench_core::{ErrorCategory, ExchangeState, ListOrder, TrustStatus};
 
-use crate::state::AppState;
 use super::wait_until;
+use crate::state::AppState;
 use crate::state::inspect::{InspectForm, indicator_text};
 
 /// Host the smoke's explicitly configured client opens.
 const SMOKE_HOST: &str = "app.m32.test";
 const SMOKE_HOST_PORT: &str = "app.m32.test:8443";
 
-fn fill_and_start(
-    view: &WeakEntity<AppState>,
-    cx: &mut AsyncApp,
-    upstream: String,
-    roots: &Path,
-) {
+fn fill_and_start(view: &WeakEntity<AppState>, cx: &mut AsyncApp, upstream: String, roots: &Path) {
     let roots = roots.to_string_lossy().into_owned();
     let _ = view.update(cx, |this, cx| {
         this.inspect_form = InspectForm {

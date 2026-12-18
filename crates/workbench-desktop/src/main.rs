@@ -279,7 +279,7 @@ fn main() {
         }
         SmokeTrustStore::Memory => Some(Arc::new(MemoryCredentialStore::new())),
     };
-    let smoke = smoke_launch.then(|| SmokePlan {
+    let smoke = smoke_launch.then_some(SmokePlan {
         capture: smoke_capture,
         trust: smoke_trust,
         row: smoke_row,

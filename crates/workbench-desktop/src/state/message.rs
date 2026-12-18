@@ -30,12 +30,6 @@ pub struct LoadedBody {
     pub completeness: BodyCompleteness,
 }
 
-impl LoadedBody {
-    pub fn truncated(&self) -> bool {
-        (self.bytes.len() as u64) < self.committed_len
-    }
-}
-
 /// What an editor shows for one direction's body.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum BodyLoad {
@@ -156,7 +150,7 @@ impl AppState {
             .key
             .as_ref()
             .is_none_or(|k| k.0 != detail.summary.id);
-        self.messages.key = Some(key.clone());
+        self.messages.key = Some(key);
         if first {
             self.messages.request = if key.1.is_some() {
                 BodyLoad::Loading

@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::theme;
-use crate::pages::{PAGES, PageId};
+use crate::pages::PAGES;
 use crate::state::AppState;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -64,28 +64,49 @@ pub fn groups() -> Vec<Group> {
         action("New project…", IconName::Plus, &["create"], |s, cx| {
             s.prompt_new_project(cx)
         }),
-        action("Open project…", IconName::FolderOpen, &["load"], |s, cx| {
-            s.prompt_open_project(cx)
+        action(
+            "Open project…",
+            IconName::FolderOpen,
+            &["load"],
+            |s, cx| s.prompt_open_project(cx),
+        ),
+        action("Close project", IconName::X, &[], |s, cx| {
+            s.close_project(cx)
         }),
-        action("Close project", IconName::X, &[], |s, cx| s.close_project(cx)),
-        action("Back up project…", IconName::Archive, &["backup", "copy"], |s, cx| {
-            s.prompt_backup(cx)
-        }),
-        action("Restore backup…", IconName::ArchiveRestore, &["restore"], |s, cx| {
-            s.prompt_restore(cx)
-        }),
+        action(
+            "Back up project…",
+            IconName::Archive,
+            &["backup", "copy"],
+            |s, cx| s.prompt_backup(cx),
+        ),
+        action(
+            "Restore backup…",
+            IconName::ArchiveRestore,
+            &["restore"],
+            |s, cx| s.prompt_restore(cx),
+        ),
         action(
             "Start or stop the proxy",
             IconName::Radio,
             &["capture", "listener", "toggle"],
             |s, cx| s.toggle_capture(cx),
         ),
-        action(
-            "Export marked exchanges…",
-            IconName::FileDown,
-            &["export", "json", "csv"],
-            |s, cx| s.navigate(PageId::History, cx),
-        ),
+        Entry {
+            label: "Export marked exchanges…".into(),
+            icon: IconName::FileDown,
+            keywords: vec!["export".into(), "json".into(), "csv".into()],
+            run: Rc::new(|window, cx| {
+                window.dispatch_action(Box::new(crate::pages::history::OpenExport), cx);
+            }),
+        },
+        Entry {
+            label: "Filter HTTP history".into(),
+            icon: IconName::ListFilter,
+            keywords: vec!["search".into(), "query".into()],
+            run: Rc::new(|window, cx| {
+                window.dispatch_action(Box::new(crate::pages::history::FocusFilter), cx);
+            }),
+        },
         Entry {
             label: "Toggle light and dark theme".into(),
             icon: IconName::Palette,
@@ -139,14 +160,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
             .max_h(px(420.))
             .placeholder("Search pages and actions…");
         for group in groups.iter() {
-            command = command.group(
-                CommandGroup::new().label(group.label).items(group.entries.iter().map(|e| {
+            command = command.group(CommandGroup::new().label(group.label).items(
+                group.entries.iter().map(|e| {
                     CommandItem::new()
                         .label(e.label.clone())
                         .icon(Icon::new(e.icon))
                         .keywords(e.keywords.clone())
-                })),
-            );
+                }),
+            ));
         }
         let confirm_groups = groups.clone();
         dialog

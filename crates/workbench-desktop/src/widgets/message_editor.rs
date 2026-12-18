@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{StyledExt, ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -43,7 +43,10 @@ pub enum MessageBody {
     Loading,
     Failed(String),
     /// The first `bytes.len()` bytes of a `total`-byte body.
-    Bytes { bytes: Arc<Vec<u8>>, total: u64 },
+    Bytes {
+        bytes: Arc<Vec<u8>>,
+        total: u64,
+    },
 }
 
 impl HttpMessage {
@@ -93,6 +96,7 @@ impl HttpMessage {
     }
 
     /// The message as raw HTTP/1.1 text, body decoded lossily.
+    #[allow(dead_code)]
     pub fn raw_text(&self) -> String {
         let mut out = self.start_line.clone();
         out.push('\n');
@@ -170,7 +174,11 @@ impl MessageEditor {
             id: id.into(),
             title: title.into(),
             editable,
-            tab: EditorTab::Pretty,
+            tab: if editable {
+                EditorTab::Raw
+            } else {
+                EditorTab::Pretty
+            },
             message: None,
             kind: ContentKind::Empty,
             raw,
@@ -192,17 +200,8 @@ impl MessageEditor {
         self
     }
 
-    pub fn set_empty_text(
-        &mut self,
-        title: impl Into<SharedString>,
-        description: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.empty_title = title.into();
-        self.empty_description = description.into();
-        cx.notify();
-    }
-
+    // Accessors for pages that read or edit the message (replay, intercept).
+    #[allow(dead_code)]
     pub fn tab(&self) -> EditorTab {
         self.tab
     }
@@ -212,20 +211,24 @@ impl MessageEditor {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn message(&self) -> Option<&HttpMessage> {
         self.message.as_ref()
     }
 
+    #[allow(dead_code)]
     pub fn content_kind(&self) -> ContentKind {
         self.kind
     }
 
     /// The Raw editor's current text (with the user's edits).
+    #[allow(dead_code)]
     pub fn raw_text(&self, cx: &App) -> String {
         self.raw.read(cx).value().to_string()
     }
 
     /// The Pretty editor's current text.
+    #[allow(dead_code)]
     pub fn pretty_text(&self, cx: &App) -> String {
         self.pretty.read(cx).value().to_string()
     }
@@ -247,9 +250,7 @@ impl MessageEditor {
                 let kind = pretty::detect(m.header("content-type"), m.body_bytes());
                 let text = String::from_utf8_lossy(m.body_bytes());
                 let pretty_text = match kind {
-                    ContentKind::Binary => {
-                        "Binary body: see the Hex tab.".to_string()
-                    }
+                    ContentKind::Binary => "Binary body: see the Hex tab.".to_string(),
                     ContentKind::Empty => String::new(),
                     kind => pretty::pretty(kind, &text),
                 };
@@ -262,17 +263,22 @@ impl MessageEditor {
             }
             None => (String::new(), String::new(), ContentKind::Empty, Vec::new()),
         };
-        let switching_message = self
-            .message
-            .as_ref()
-            .is_none_or(|old| message.as_ref().is_none_or(|new| old.start_line != new.start_line));
-        self.raw.update(cx, |state, cx| state.set_value(raw, window, cx));
+        let switching_message = self.message.as_ref().is_none_or(|old| {
+            message
+                .as_ref()
+                .is_none_or(|new| old.start_line != new.start_line)
+        });
+        self.raw
+            .update(cx, |state, cx| state.set_value(raw, window, cx));
         self.pretty.update(cx, |state, cx| {
             state.set_highlighter(kind.language(), cx);
             state.set_value(pretty_text, window, cx);
         });
         self.headers.set_rows(headers, cx);
-        if switching_message && self.tab == EditorTab::Pretty && kind == ContentKind::Empty {
+        if switching_message
+            && self.tab == EditorTab::Pretty
+            && (kind == ContentKind::Empty || self.editable)
+        {
             // Nothing to pretty-print: show the message itself.
             self.tab = EditorTab::Raw;
         } else if switching_message
@@ -296,7 +302,11 @@ impl MessageEditor {
             .segmented()
             .small()
             .selected_index(selected)
-            .children(EditorTab::ALL.iter().map(|tab| Tab::new().label(tab.label())))
+            .children(
+                EditorTab::ALL
+                    .iter()
+                    .map(|tab| Tab::new().label(tab.label())),
+            )
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.set_tab(EditorTab::ALL[*ix], cx);
             }))
@@ -312,7 +322,10 @@ impl MessageEditor {
             MessageBody::Bytes { bytes, total } => {
                 parts.push(format!("{} · {}", self.kind.label(), format_bytes(*total)));
                 if (bytes.len() as u64) < *total {
-                    parts.push(format!("showing first {}", format_bytes(bytes.len() as u64)));
+                    parts.push(format!(
+                        "showing first {}",
+                        format_bytes(bytes.len() as u64)
+                    ));
                 }
             }
         }
@@ -374,10 +387,11 @@ impl MessageEditor {
                     .into_any_element(),
             },
             EditorTab::Hex => match &message.body {
-                MessageBody::Bytes { bytes, .. } if !bytes.is_empty() => {
-                    HexView::new(SharedString::from(format!("{}-hex", self.id)), bytes.clone())
-                        .into_any_element()
-                }
+                MessageBody::Bytes { bytes, .. } if !bytes.is_empty() => HexView::new(
+                    SharedString::from(format!("{}-hex", self.id)),
+                    bytes.clone(),
+                )
+                .into_any_element(),
                 _ => empty_state(
                     gpui_kit::assets::IconName::Binary,
                     "No body bytes",

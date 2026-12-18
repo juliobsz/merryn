@@ -22,10 +22,7 @@ pub(super) fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement
     };
     let rules = state.scope_rule_list().len();
     let item = |icon: gpui_kit::assets::IconName, text: String| {
-        h_flex()
-            .gap_1()
-            .child(Icon::new(icon).xsmall())
-            .child(text)
+        h_flex().gap_1().child(Icon::new(icon).xsmall()).child(text)
     };
     StatusBar::new()
         .h_7()

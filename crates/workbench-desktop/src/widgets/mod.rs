@@ -14,15 +14,10 @@ pub mod message_editor;
 pub mod pretty;
 
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{StyledExt, ActiveTheme, ColorName, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, ColorName, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use workbench_core::AnnotationColor;
-
-/// Monospace font for HTTP content and URLs.
-pub fn mono_font(cx: &App) -> SharedString {
-    cx.theme().mono_font_family.clone()
-}
 
 /// Theme-scaled color of an HTTP method.
 pub fn method_color_name(method: &str) -> ColorName {
@@ -66,9 +61,9 @@ pub fn method_tag(method: &str) -> Tag {
 }
 
 pub fn status_tag(status: Option<u16>) -> Tag {
-    Tag::color(status_color_name(status)).small().child(
-        status.map_or_else(|| SharedString::from("—"), |s| s.to_string().into()),
-    )
+    Tag::color(status_color_name(status))
+        .small()
+        .child(status.map_or_else(|| SharedString::from("—"), |s| s.to_string().into()))
 }
 
 /// Palette color of an annotation.
@@ -213,11 +208,7 @@ pub fn page_header(
 }
 
 /// A titled card section.
-pub fn section(
-    title: impl Into<SharedString>,
-    description: Option<SharedString>,
-    cx: &App,
-) -> Div {
+pub fn section(title: impl Into<SharedString>, description: Option<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .w_full()
@@ -238,12 +229,7 @@ pub fn section(
                         .child(title.into()),
                 )
                 .when_some(description, |this, d| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(d),
-                    )
+                    this.child(div().text_xs().text_color(theme.muted_foreground).child(d))
                 }),
         )
 }
@@ -262,9 +248,15 @@ pub fn inline_message(kind: MessageKind, text: impl Into<SharedString>, cx: &App
     let theme = cx.theme();
     let (bg, fg) = match kind {
         MessageKind::Error => (theme.danger.opacity(0.12), theme.danger),
-        MessageKind::Warning => (theme.warning.opacity(0.14), text_color(ColorName::Amber, cx)),
+        MessageKind::Warning => (
+            theme.warning.opacity(0.14),
+            text_color(ColorName::Amber, cx),
+        ),
         MessageKind::Info => (theme.muted, theme.muted_foreground),
-        MessageKind::Success => (theme.success.opacity(0.12), text_color(ColorName::Emerald, cx)),
+        MessageKind::Success => (
+            theme.success.opacity(0.12),
+            text_color(ColorName::Emerald, cx),
+        ),
     };
     div()
         .px_3()

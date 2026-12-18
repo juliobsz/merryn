@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AsyncApp, WeakEntity};
 use workbench_core::browse::{self, BodyPane, DetailPane, LoadedDetail};
-use workbench_core::{BodyCompleteness, ExchangeState, ExchangeSummary, MessageDirection, ReadStats};
+use workbench_core::{
+    BodyCompleteness, ExchangeState, ExchangeSummary, MessageDirection, ReadStats,
+};
 
 use super::wait_until;
 use crate::state::AppState;

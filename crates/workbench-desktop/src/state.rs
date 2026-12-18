@@ -453,7 +453,10 @@ impl AppState {
             return;
         }
         if self.project_files_busy() || self.core.listener_busy() || self.core.trust_busy() {
-            self.report("Closing the window after the current operation finishes…", cx);
+            self.report(
+                "Closing the window after the current operation finishes…",
+                cx,
+            );
         } else if self.core.project_info().is_some() {
             self.start_project_job(ProjectAction::Close, cx);
         } else {

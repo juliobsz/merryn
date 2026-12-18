@@ -44,12 +44,11 @@ fn out_dir() -> PathBuf {
 
 impl Harness {
     fn launch(theme: ThemePreference, project: &Path) -> Self {
-        let text_system: Arc<dyn PlatformTextSystem> =
-            Arc::new(gpui_apple::AppleTextSystem::new());
+        let text_system: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
         let mut cx = HeadlessAppContext::with_platform(
             text_system,
             Arc::new(crate::assets::AppAssets),
-            || gpui_kit::platform::current_headless_renderer(),
+            gpui_kit::platform::current_headless_renderer,
         );
         let mut settings = Settings::ephemeral();
         settings.data.theme = theme;
@@ -109,7 +108,9 @@ impl Harness {
     }
 
     fn redraw(&mut self) {
-        let _ = self.cx.update_window(self.window, |_, window, _| window.refresh());
+        let _ = self
+            .cx
+            .update_window(self.window, |_, window, _| window.refresh());
     }
 
     fn state(&mut self, f: impl FnOnce(&mut AppState, &mut gpui_kit::Context<AppState>)) {
@@ -171,9 +172,12 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             h.settle_until(|s| !s.core.trust_busy());
         }
         PageId::Replay => {
-            let id = h.cx.update(|cx| h.state.read(cx).history_row(1).map(|r| r.id));
+            let id =
+                h.cx.update(|cx| h.state.read(cx).history_row(1).map(|r| r.id));
             if let Some(id) = id {
-                h.state(|s, cx| s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Replay), cx));
+                h.state(|s, cx| {
+                    s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Replay), cx)
+                });
                 h.settle();
             }
         }
@@ -192,24 +196,23 @@ fn run(theme: ThemePreference) {
     }
     // Overlays: command palette and export dialog.
     h.show(PageId::History);
-    h.cx
-        .update_window(h.window, |_, window, cx| crate::shell::palette::open(window, cx))
-        .unwrap();
+    h.cx.update_window(h.window, |_, window, cx| {
+        crate::shell::palette::open(window, cx)
+    })
+    .unwrap();
     saved.push(h.capture("palette"));
-    h.cx
-        .update_window(h.window, |_, window, cx| {
-            use gpui_kit::component::WindowExt;
-            window.close_all_dialogs(cx);
-        })
-        .unwrap();
+    h.cx.update_window(h.window, |_, window, cx| {
+        use gpui_kit::component::WindowExt;
+        window.close_all_dialogs(cx);
+    })
+    .unwrap();
     h.settle();
     h.state(|s, cx| s.preview_export(cx));
     h.settle_until(|s| s.export.plan.is_some());
-    h.cx
-        .update_window(h.window, |_, window, cx| {
-            crate::pages::history::export::open(window, cx)
-        })
-        .unwrap();
+    h.cx.update_window(h.window, |_, window, cx| {
+        crate::pages::history::export::open(window, cx)
+    })
+    .unwrap();
     saved.push(h.capture("export-dialog"));
     for path in saved {
         eprintln!("saved {}", path.display());

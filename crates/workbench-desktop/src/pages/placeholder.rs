@@ -2,7 +2,7 @@
 //! shows exchanges other pages sent to it, so "Send to" works end to end.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{StyledExt, ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -19,7 +19,7 @@ pub struct PlaceholderPage {
     id: PageId,
     state: Entity<AppState>,
     selected: usize,
-    editor: Entity<MessageEditor>,
+    pub(crate) editor: Entity<MessageEditor>,
     _observe: Subscription,
 }
 
@@ -27,7 +27,15 @@ impl PlaceholderPage {
     fn new(id: PageId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let editable = matches!(id, PageId::Replay | PageId::Automate | PageId::Intercept);
-        let editor = cx.new(|cx| MessageEditor::new(format!("{}-editor", id.slug()), "Request", editable, window, cx));
+        let editor = cx.new(|cx| {
+            MessageEditor::new(
+                format!("{}-editor", id.slug()),
+                "Request",
+                editable,
+                window,
+                cx,
+            )
+        });
         Self {
             id,
             _observe: cx.observe(&state, |_, _, cx| cx.notify()),
@@ -35,15 +43,6 @@ impl PlaceholderPage {
             selected: 0,
             editor,
         }
-    }
-
-    /// Index of the received item shown in the editor.
-    pub fn selected(&self) -> usize {
-        self.selected
-    }
-
-    pub fn editor(&self) -> &Entity<MessageEditor> {
-        &self.editor
     }
 }
 

@@ -81,7 +81,12 @@ impl AppState {
 
     /// Adds a rule. Returns whether it was saved; a refusal is kept in
     /// `scope.error`.
-    pub fn add_scope_rule(&mut self, kind: ScopeKind, pattern: &str, cx: &mut Context<Self>) -> bool {
+    pub fn add_scope_rule(
+        &mut self,
+        kind: ScopeKind,
+        pattern: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(project) = self.scope_project() else {
             cx.notify();
             return false;

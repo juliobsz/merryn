@@ -3,14 +3,13 @@
 
 pub mod export;
 
-
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::{Disableable, 
-    ActiveTheme, Icon, Sizable, WindowExt, h_flex, h_resizable, resizable_panel, v_flex,
-    v_resizable,
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, h_resizable, resizable_panel,
+    v_flex, v_resizable,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -33,8 +32,8 @@ actions!(history, [ToggleMark, FocusFilter, OpenExport]);
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("space", ToggleMark, Some("HistoryTable")),
-        KeyBinding::new(crate::secondary!("l"), FocusFilter, Some("HistoryPage")),
-        KeyBinding::new(crate::secondary!("shift-e"), OpenExport, Some("HistoryPage")),
+        KeyBinding::new(crate::secondary!("l"), FocusFilter, None),
+        KeyBinding::new(crate::secondary!("shift-e"), OpenExport, None),
     ]);
 }
 
@@ -51,6 +50,10 @@ pub struct HistoryPage {
     pub(crate) response: Entity<MessageEditor>,
     /// Exchange whose note the note input shows.
     note_for: Option<workbench_core::ExchangeId>,
+    /// Note text last pushed into or taken from the note field.
+    note_seen: String,
+    /// Filter text of the state last pushed into or taken from the field.
+    filter_seen: String,
     /// What the editors were last filled from.
     editors_key: Option<EditorsKey>,
     focus: FocusHandle,
@@ -89,6 +92,7 @@ impl HistoryPage {
             cx.subscribe(&filter, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let text = input.read(cx).value().to_string();
+                    this.filter_seen = text.clone();
                     this.state.update(cx, |s, cx| s.set_filter_text(text, cx));
                 }
                 InputEvent::PressEnter { .. } => {
@@ -99,7 +103,9 @@ impl HistoryPage {
             cx.subscribe(&note, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let text = input.read(cx).value().to_string();
-                    this.state.update(cx, |s, cx| s.set_annotation_note(text, cx));
+                    this.note_seen = text.clone();
+                    this.state
+                        .update(cx, |s, cx| s.set_annotation_note(text, cx));
                 }
                 InputEvent::PressEnter { .. } => {
                     this.state.update(cx, |s, cx| s.save_annotation(cx));
@@ -116,6 +122,8 @@ impl HistoryPage {
             response,
             note_for: None,
             editors_key: None,
+            filter_seen: String::new(),
+            note_seen: String::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -144,9 +152,14 @@ impl HistoryPage {
         } else if selected.is_none() && table_selected.is_some() {
             self.table.update(cx, |t, cx| t.clear_selection(cx));
         }
-        if self.filter.read(cx).value().as_ref() != filter_text {
-            self.filter
-                .update(cx, |input, cx| input.set_value(filter_text, window, cx));
+        // Push filter text the state changed itself (a saved filter, a
+        // project switch) into the field; typing updates the state.
+        if filter_text != self.filter_seen {
+            self.filter_seen = filter_text.clone();
+            if self.filter.read(cx).value().as_ref() != filter_text {
+                self.filter
+                    .update(cx, |input, cx| input.set_value(filter_text, window, cx));
+            }
         }
 
         let key = editors_key(self.state.read(cx));
@@ -159,30 +172,22 @@ impl HistoryPage {
                 .update(cx, |e, cx| e.set_message(response, window, cx));
         }
 
-        let key = self.state.read(cx).annotation_key();
+        // Same for the note: show what the state holds for the shown
+        // exchange (a read, a save, a revert), never undo typing.
+        let state = self.state.read(cx);
+        let key = state.annotation_key();
         let shown_id = key.as_ref().map(|k| k.1);
-        if shown_id != self.note_for {
+        let shown_note = key
+            .as_ref()
+            .and_then(|k| state.annotate.shown(k))
+            .map(|a| a.note.clone())
+            .unwrap_or_default();
+        if shown_id != self.note_for || shown_note != self.note_seen {
             self.note_for = shown_id;
-            let note = key
-                .and_then(|k| self.state.read(cx).annotate.shown(&k).cloned())
-                .map(|a| a.note)
-                .unwrap_or_default();
-            self.note
-                .update(cx, |input, cx| input.set_value(note, window, cx));
-        } else if let Some(key) = key
-            && !self.state.read(cx).annotate.unsaved(&key)
-        {
-            // A load or save finished: show the stored note.
-            let stored = self
-                .state
-                .read(cx)
-                .annotate
-                .stored(&key)
-                .map(|a| a.note.clone())
-                .unwrap_or_default();
-            if self.note.read(cx).value().as_ref() != stored {
+            self.note_seen = shown_note.clone();
+            if self.note.read(cx).value().as_ref() != shown_note {
                 self.note
-                    .update(cx, |input, cx| input.set_value(stored, window, cx));
+                    .update(cx, |input, cx| input.set_value(shown_note, window, cx));
             }
         }
     }
@@ -199,6 +204,11 @@ impl HistoryPage {
             .as_ref()
             .map(|r| message_of(detail, r, &state.messages.response));
         (Some(request), response)
+    }
+
+    /// Moves keyboard focus to the filter field.
+    pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,8 +426,9 @@ impl HistoryPage {
         let mono = theme.mono_font_family.clone();
         let url = crate::state::send_to::exchange_url(&summary.authority, &summary.path);
         let id = summary.id;
-        let swatches = h_flex().gap_1().children(COLOR_CHOICES.iter().enumerate().map(
-            |(ix, choice)| {
+        let swatches = h_flex()
+            .gap_1()
+            .children(COLOR_CHOICES.iter().enumerate().map(|(ix, choice)| {
                 let selected = *choice == current_color;
                 let choice = *choice;
                 div()
@@ -445,8 +456,7 @@ impl HistoryPage {
                         this.state
                             .update(cx, |s, cx| s.set_annotation_color(choice, cx));
                     }))
-            },
-        ));
+            }));
         v_flex()
             .flex_shrink_0()
             .border_b_1()
@@ -469,23 +479,16 @@ impl HistoryPage {
                             .child(url),
                     )
                     .when_some(scope, |this, label| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(match label {
-                                    workbench_core::ScopeLabel::In => "In scope",
-                                    workbench_core::ScopeLabel::Out => "Out of scope",
-                                    _ => "Unscoped",
-                                }),
-                        )
+                        this.child(div().text_xs().text_color(theme.muted_foreground).child(
+                            match label {
+                                workbench_core::ScopeLabel::In => "In scope",
+                                workbench_core::ScopeLabel::Out => "Out of scope",
+                                _ => "Unscoped",
+                            },
+                        ))
                     })
                     .child(swatches)
-                    .child(
-                        div()
-                            .w(px(260.))
-                            .child(Input::new(&self.note).small()),
-                    )
+                    .child(div().w(px(260.)).child(Input::new(&self.note).small()))
                     .child(
                         Button::new("save-note")
                             .small()
@@ -497,6 +500,17 @@ impl HistoryPage {
                                 this.state.update(cx, |s, cx| s.save_annotation(cx));
                             })),
                     )
+                    .when(unsaved, |this| {
+                        this.child(
+                            Button::new("revert-note")
+                                .small()
+                                .ghost()
+                                .label("Revert")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.revert_annotation(cx));
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("mark-export")
                             .small()
@@ -569,18 +583,15 @@ fn message_of(detail: &ExchangeDetail, revision: &MessageRevision, body: &BodyLo
             total: loaded.committed_len,
         },
     };
-    let note = body_meta.and_then(|meta| match meta.completeness {
-        BodyCompleteness::Complete => None,
-        BodyCompleteness::InProgress => Some("still streaming".to_string()),
-        other => Some(format!(
-            "{} after {}",
-            workbench_core::browse::body_completeness_label(meta)
-                .split(';')
-                .next()
-                .unwrap_or("partial"),
-            format_bytes(meta.committed_len)
-        ))
-        .filter(|_| other != BodyCompleteness::Complete),
+    let note = body_meta.and_then(|meta| {
+        let state = match meta.completeness {
+            BodyCompleteness::Complete => return None,
+            BodyCompleteness::InProgress => "still streaming",
+            BodyCompleteness::Interrupted => "interrupted",
+            BodyCompleteness::Truncated => "truncated",
+            BodyCompleteness::Failed => "failed",
+        };
+        Some(format!("{state} at {}", format_bytes(meta.committed_len)))
     });
     HttpMessage {
         start_line: start_line(detail, revision),
@@ -605,12 +616,6 @@ impl Render for HistoryPage {
             .track_focus(&self.focus)
             .size_full()
             .bg(background)
-            .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
-                this.filter.update(cx, |input, cx| input.focus(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &OpenExport, window, cx| {
-                this.open_export(window, cx)
-            }))
             .child(filter_bar)
             .when_some(filter_error, |this, error| {
                 this.child(
@@ -621,12 +626,11 @@ impl Render for HistoryPage {
                 )
             })
             .when_some(failure, |this, failure| {
-                this.child(
-                    div()
-                        .px_4()
-                        .py_1()
-                        .child(inline_message(MessageKind::Warning, failure, cx)),
-                )
+                this.child(div().px_4().py_1().child(inline_message(
+                    MessageKind::Warning,
+                    failure,
+                    cx,
+                )))
             })
             .child(
                 v_resizable("history-split")
@@ -653,13 +657,15 @@ impl Render for HistoryPage {
                                 .child(
                                     h_resizable("message-split")
                                         .child(resizable_panel().child(self.request.clone()))
-                                        .child(resizable_panel().child(
-                                            div()
-                                                .size_full()
-                                                .border_l_1()
-                                                .border_color(border)
-                                                .child(self.response.clone()),
-                                        )),
+                                        .child(
+                                            resizable_panel().child(
+                                                div()
+                                                    .size_full()
+                                                    .border_l_1()
+                                                    .border_color(border)
+                                                    .child(self.response.clone()),
+                                            ),
+                                        ),
                                 ),
                         ),
                     ),
