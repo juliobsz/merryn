@@ -1,11 +1,23 @@
 //! Native GPUI desktop executable for the HTTP inspection workbench.
 //!
-//! Launches the desktop window through its normal bootstrap path. Pass
-//! `--smoke-launch` to open the real window, wait for the first painted frame,
-//! print runtime diagnostics to stderr and exit cleanly. `--create <path>` and
-//! `--open <path>` run the same project actions as the toolbar at startup.
+//! Launches the workbench shell. Pass `--smoke-launch` to open the real
+//! window, wait for the first painted frame, print runtime diagnostics to
+//! stderr and exit cleanly. `--create <path>` and `--open <path>` run the
+//! same project actions as the Projects page at startup.
 
-mod app;
+mod assets;
+mod pages;
+mod settings;
+mod shell;
+#[cfg(all(test, target_os = "macos"))]
+mod shots;
+mod smoke;
+mod state;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
+mod widgets;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,12 +26,10 @@ use std::sync::Arc;
 use gpui_kit::*;
 use workbench_core::{CredentialStore, MemoryCredentialStore, PlatformCredentialStore};
 
-/// Project action requested on the command line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StartupProject {
-    Create(PathBuf),
-    Open(PathBuf),
-}
+use crate::settings::Settings;
+use crate::shell::Shell;
+use crate::smoke::SmokePlan;
+pub use crate::state::StartupProject;
 
 /// Credential store selection for smoke runs (normal launches always use the
 /// native OS credential store with its default namespace).
@@ -35,8 +45,8 @@ enum SmokeTrustStore {
 enum LaunchAction {
     Run {
         smoke_launch: bool,
-        smoke_capture: crate::app::CaptureSmoke,
-        smoke_trust: crate::app::trust::TrustSmoke,
+        smoke_capture: crate::smoke::CaptureSmoke,
+        smoke_trust: crate::state::trust::TrustSmoke,
         smoke_trust_store: SmokeTrustStore,
         smoke_row: usize,
         project: Option<StartupProject>,
@@ -50,7 +60,7 @@ where
     S: Into<OsString>,
 {
     let mut smoke_launch = false;
-    let mut smoke_capture = crate::app::CaptureSmoke::Off;
+    let mut smoke_capture = crate::smoke::CaptureSmoke::Off;
     let mut smoke_trust_mode: Option<&'static str> = None;
     let mut smoke_export: Option<PathBuf> = None;
     let mut smoke_trust_keep_creds = false;
@@ -72,19 +82,19 @@ where
             "--smoke-launch" => smoke_launch = true,
             "--smoke-browser-reopen" => {
                 smoke_launch = true;
-                smoke_capture = crate::app::CaptureSmoke::BrowserReopen;
+                smoke_capture = crate::smoke::CaptureSmoke::BrowserReopen;
             }
             "--smoke-capture" => {
                 smoke_launch = true;
-                smoke_capture = crate::app::CaptureSmoke::Exchange;
+                smoke_capture = crate::smoke::CaptureSmoke::Exchange;
             }
             "--smoke-interrupt" => {
                 smoke_launch = true;
-                smoke_capture = crate::app::CaptureSmoke::Interrupt;
+                smoke_capture = crate::smoke::CaptureSmoke::Interrupt;
             }
             "--smoke-inspect" => {
                 smoke_launch = true;
-                smoke_capture = crate::app::CaptureSmoke::Inspect;
+                smoke_capture = crate::smoke::CaptureSmoke::Inspect;
             }
             "--smoke-external-browser" => {
                 smoke_launch = true;
@@ -158,25 +168,25 @@ where
         if browser_conflict || !matches!(project, Some(StartupProject::Create(_))) {
             return Err("browser smoke requires --create and no other smoke mode".into());
         }
-        smoke_capture = crate::app::CaptureSmoke::ExternalBrowser(dir);
+        smoke_capture = crate::smoke::CaptureSmoke::ExternalBrowser(dir);
         smoke_trust_store = SmokeTrustStore::Memory;
     }
-    if smoke_capture == crate::app::CaptureSmoke::BrowserReopen {
+    if smoke_capture == crate::smoke::CaptureSmoke::BrowserReopen {
         if !matches!(project, Some(StartupProject::Open(_))) || smoke_trust_mode.is_some() {
             return Err("browser reopen requires --open without trust operations".into());
         }
         smoke_trust_store = SmokeTrustStore::Memory;
     }
     let smoke_trust = match smoke_trust_mode {
-        None => crate::app::trust::TrustSmoke::Off,
-        Some("full") => crate::app::trust::TrustSmoke::Full {
+        None => crate::state::trust::TrustSmoke::Off,
+        Some("full") => crate::state::trust::TrustSmoke::Full {
             export_path: smoke_export,
             cleanup: !smoke_trust_keep_creds,
         },
-        Some("reopen") => crate::app::trust::TrustSmoke::ReopenReady {
+        Some("reopen") => crate::state::trust::TrustSmoke::ReopenReady {
             cleanup: !smoke_trust_keep_creds,
         },
-        Some("missing") => crate::app::trust::TrustSmoke::ReopenMissing,
+        Some("missing") => crate::state::trust::TrustSmoke::ReopenMissing,
         Some(_) => unreachable!(),
     };
     Ok(LaunchAction::Run {
@@ -221,6 +231,13 @@ fn usage() -> &'static str {
      -h, --help                Print this help message."
 }
 
+/// Initializes components, theme and key bindings for a window of the shell.
+pub(crate) fn init_app(settings: &Settings, cx: &mut App) {
+    gpui_kit::init(cx);
+    shell::theme::apply(settings.data.theme, None, cx);
+    shell::bind_keys(cx);
+}
+
 fn main() {
     let (smoke_launch, smoke_capture, smoke_trust, smoke_trust_store, smoke_row, project) =
         match parse_args(std::env::args_os().skip(1)) {
@@ -249,74 +266,56 @@ fn main() {
             }
         };
 
-    application().run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        app::bind_keys(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(workbench_core::APP_TITLE.into()),
-                    ..Default::default()
-                }),
-                focus: true,
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| match smoke_trust_store {
-                    SmokeTrustStore::PlatformDefault => app::WorkbenchView::new(
-                        smoke_launch,
-                        smoke_capture,
-                        smoke_trust,
-                        smoke_row,
-                        project,
-                        window,
-                        cx,
-                    ),
-                    SmokeTrustStore::PlatformNamespace(ns) => {
-                        let store: Arc<dyn CredentialStore> =
-                            Arc::new(PlatformCredentialStore::with_namespace(ns));
-                        app::WorkbenchView::new_with_store(
-                            store,
-                            smoke_launch,
-                            smoke_capture,
-                            smoke_trust,
-                            smoke_row,
-                            project,
-                            window,
-                            cx,
-                        )
-                    }
-                    SmokeTrustStore::Memory => {
-                        let store: Arc<dyn CredentialStore> =
-                            Arc::new(MemoryCredentialStore::new());
-                        app::WorkbenchView::new_with_store(
-                            store,
-                            smoke_launch,
-                            smoke_capture,
-                            smoke_trust,
-                            smoke_row,
-                            project,
-                            window,
-                            cx,
-                        )
-                    }
-                })
-            },
-        )
-        .expect("failed to open the workbench window");
-        cx.activate(true);
+    // Smoke launches never read or write the user's preferences.
+    let settings = if smoke_launch {
+        Settings::ephemeral()
+    } else {
+        Settings::load(Settings::default_path())
+    };
+    let store: Option<Arc<dyn CredentialStore>> = match smoke_trust_store {
+        SmokeTrustStore::PlatformDefault => None,
+        SmokeTrustStore::PlatformNamespace(ns) => {
+            Some(Arc::new(PlatformCredentialStore::with_namespace(ns)))
+        }
+        SmokeTrustStore::Memory => Some(Arc::new(MemoryCredentialStore::new())),
+    };
+    let smoke = smoke_launch.then(|| SmokePlan {
+        capture: smoke_capture,
+        trust: smoke_trust,
+        row: smoke_row,
     });
+
+    application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx: &mut App| {
+            init_app(&settings, cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            state::AppState::install(store, settings, project, cx);
+
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(960.), px(600.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(workbench_core::APP_TITLE.into()),
+                        ..Default::default()
+                    }),
+                    focus: true,
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Shell::new(window, cx).with_smoke(smoke)),
+            )
+            .expect("failed to open the workbench window");
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]
-mod tests {
+mod args_tests {
     use super::{LaunchAction, SmokeTrustStore, StartupProject, parse_args};
-    use crate::app::trust::TrustSmoke;
+    use crate::state::trust::TrustSmoke;
     use std::path::PathBuf;
 
     #[test]
@@ -326,7 +325,7 @@ mod tests {
         assert!(matches!(
             parse_args([flag, "control", "--create", "test.wbproj"]),
             Ok(LaunchAction::Run {
-                smoke_capture: crate::app::CaptureSmoke::ExternalBrowser(dir),
+                smoke_capture: crate::smoke::CaptureSmoke::ExternalBrowser(dir),
                 smoke_trust_store: SmokeTrustStore::Memory,
                 smoke_launch: true,
                 ..
@@ -347,7 +346,7 @@ mod tests {
             parse_args(Vec::<&str>::new()),
             Ok(LaunchAction::Run {
                 smoke_launch: false,
-                smoke_capture: crate::app::CaptureSmoke::Off,
+                smoke_capture: crate::smoke::CaptureSmoke::Off,
                 smoke_trust: TrustSmoke::Off,
                 smoke_trust_store: SmokeTrustStore::PlatformDefault,
                 smoke_row: 0,
@@ -362,7 +361,7 @@ mod tests {
             parse_args(["--smoke-launch"]),
             Ok(LaunchAction::Run {
                 smoke_launch: true,
-                smoke_capture: crate::app::CaptureSmoke::Off,
+                smoke_capture: crate::smoke::CaptureSmoke::Off,
                 smoke_trust: TrustSmoke::Off,
                 smoke_trust_store: SmokeTrustStore::PlatformDefault,
                 smoke_row: 0,
@@ -373,7 +372,7 @@ mod tests {
             parse_args(["--smoke-capture"]),
             Ok(LaunchAction::Run {
                 smoke_launch: true,
-                smoke_capture: crate::app::CaptureSmoke::Exchange,
+                smoke_capture: crate::smoke::CaptureSmoke::Exchange,
                 smoke_trust: TrustSmoke::Off,
                 smoke_trust_store: SmokeTrustStore::PlatformDefault,
                 smoke_row: 0,
@@ -391,7 +390,7 @@ mod tests {
             ]),
             Ok(LaunchAction::Run {
                 smoke_launch: true,
-                smoke_capture: crate::app::CaptureSmoke::Off,
+                smoke_capture: crate::smoke::CaptureSmoke::Off,
                 smoke_trust: TrustSmoke::Full {
                     export_path: Some(PathBuf::from("ca.crt")),
                     cleanup: false,
@@ -411,7 +410,7 @@ mod tests {
             parse_args(["--create", "a.wbproj", "--smoke-launch"]),
             Ok(LaunchAction::Run {
                 smoke_launch: true,
-                smoke_capture: crate::app::CaptureSmoke::Off,
+                smoke_capture: crate::smoke::CaptureSmoke::Off,
                 smoke_trust: TrustSmoke::Off,
                 smoke_trust_store: SmokeTrustStore::PlatformDefault,
                 smoke_row: 0,
@@ -422,7 +421,7 @@ mod tests {
             parse_args(["--open", "b.wbproj"]),
             Ok(LaunchAction::Run {
                 smoke_launch: false,
-                smoke_capture: crate::app::CaptureSmoke::Off,
+                smoke_capture: crate::smoke::CaptureSmoke::Off,
                 smoke_trust: TrustSmoke::Off,
                 smoke_trust_store: SmokeTrustStore::PlatformDefault,
                 smoke_row: 0,
@@ -433,7 +432,7 @@ mod tests {
             parse_args(["--open", "c.wbproj", "--smoke-launch", "--smoke-row", "7"]),
             Ok(LaunchAction::Run {
                 smoke_launch: true,
-                smoke_capture: crate::app::CaptureSmoke::Off,
+                smoke_capture: crate::smoke::CaptureSmoke::Off,
                 smoke_trust: TrustSmoke::Off,
                 smoke_trust_store: SmokeTrustStore::PlatformDefault,
                 smoke_row: 7,
