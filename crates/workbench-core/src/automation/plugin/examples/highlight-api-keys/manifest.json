@@ -1,0 +1,10 @@
+{
+  "id": "highlight-api-keys",
+  "name": "Highlight API keys",
+  "version": "1.0.0",
+  "author": "Workbench examples",
+  "description": "Flag requests containing an API key without logging the key.",
+  "min_app_version": "0.0.0",
+  "capabilities": ["read_traffic", "ui_commands"],
+  "entries": ["main.rhai"]
+}

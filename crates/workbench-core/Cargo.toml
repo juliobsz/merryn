@@ -57,6 +57,11 @@ pem = "4"
 mime = "0.3.18"
 markup5ever = "0.12"
 time = { version = "0.3.55", features = ["formatting"] }
+rhai = { version = "1.27.0", features = ["sync", "serde", "no_module", "no_closure"] }
+semver = { version = "1.0.28", features = ["serde"] }
+hex = "0.4.3"
+percent-encoding = "2.3.2"
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 # Process-owned record locks and `statfs` mount flags (see `project::storage`).
 [target.'cfg(unix)'.dependencies]
