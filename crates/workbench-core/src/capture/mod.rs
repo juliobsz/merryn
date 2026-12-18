@@ -41,18 +41,18 @@ use tokio::sync::watch;
 use crate::engine::{Engine, EngineHandle, EngineShutdown, ListenerInfo, ListenerSpec};
 use crate::project::ProjectId;
 
+pub use crate::engine::events::CaptureEvent;
 #[cfg(any(test, feature = "test-faults"))]
 pub use faults::StorageFaults;
 pub(crate) use http1::now_ms;
 pub use inspect::{InspectionConfigError, InspectionTarget, MAX_UPSTREAM_ROOTS_FILE_BYTES};
 pub use intercept::INSPECTED_PROTOCOL;
 pub(crate) use tunnel::CONNECT_METHOD;
-pub(crate) use upstream_tls::{classify_rustls_error, classify_tls_io_error};
 pub use upstream_tls::{
     UPSTREAM_TLS_HANDSHAKE_TIMEOUT, UpstreamRoots, UpstreamRootsError, UpstreamTlsConnector,
     UpstreamTlsError, UpstreamTrustCategory,
 };
-pub use crate::engine::events::CaptureEvent;
+pub(crate) use upstream_tls::{classify_rustls_error, classify_tls_io_error};
 
 use crate::project::RecoveryReport;
 
@@ -87,6 +87,8 @@ pub struct CaptureConfig {
     pub allow_remote: bool,
     /// Serve non-proxy-aware clients (plain HTTP by `Host`, TLS by SNI).
     pub invisible: bool,
+    /// Upstream port for invisible TLS clients (routed by SNI).
+    pub invisible_tls_port: u16,
     /// Injected storage faults (tests only).
     #[cfg(any(test, feature = "test-faults"))]
     pub faults: Option<StorageFaults>,
@@ -111,6 +113,7 @@ impl CaptureConfig {
             inspect: Vec::new(),
             allow_remote: false,
             invisible: false,
+            invisible_tls_port: 443,
             #[cfg(any(test, feature = "test-faults"))]
             faults: None,
         }
@@ -122,6 +125,7 @@ impl CaptureConfig {
             bind_addr: spec.bind,
             allow_remote: spec.allow_remote,
             invisible: spec.invisible,
+            invisible_tls_port: spec.invisible_tls_port,
             ..Self::default()
         }
     }

@@ -30,15 +30,6 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(any(test, feature = "test-faults"))]
 pub use capture::StorageFaults;
-pub use engine::{
-    Engine, EngineEvent, EngineEventRecv, EngineEvents, EngineHandle, EngineOptions,
-    EngineShutdown, HookAction, HookContext, HookId, ListenerInfo, ProxyHooks, ProxySettings,
-};
-pub use outbound::SendMeta;
-pub use project::{
-    CompleteExchange, CompleteResponse, DerivedRevision, ExchangeOrigin, RecordedExchange,
-    ToolDocument, ToolStore, ToolStoreError,
-};
 pub use capture::{
     CaptureConfig, CaptureError, CaptureEvent, CaptureSessionInfo, CaptureStartJob,
     CaptureStartOutcome, CaptureStopJob, CaptureStopOutcome, CaptureStopReport, CaptureWake,
@@ -48,6 +39,11 @@ pub use capture::{
     UPSTREAM_TLS_HANDSHAKE_TIMEOUT, UpstreamRoots, UpstreamRootsError, UpstreamTlsConnector,
     UpstreamTlsError, UpstreamTrustCategory,
 };
+pub use engine::{
+    Engine, EngineEvent, EngineEventRecv, EngineEvents, EngineHandle, EngineOptions,
+    EngineShutdown, HookAction, HookContext, HookId, ListenerInfo, ProxyHooks, ProxySettings,
+};
+pub use outbound::SendMeta;
 pub use project::{
     ActiveRecordsFinish, BodyAppendResult, BodyCaptureLayer, BodyChunkMeta, BodyCompleteness,
     BodyId, BodyMeta, BodyRange, ConnectionId, ConnectionRecord, ConnectionState,
@@ -61,6 +57,10 @@ pub use project::{
 };
 pub use project::{
     Annotation, AnnotationColor, AnnotationSaved, MAX_ANNOTATION_NOTE_BYTES, StoredAnnotation,
+};
+pub use project::{
+    CompleteExchange, CompleteResponse, DerivedRevision, ExchangeOrigin, RecordedExchange,
+    ToolDocument, ToolStore, ToolStoreError,
 };
 pub use scope::{
     MAX_SCOPE_PATTERN_BYTES, ScopeKind, ScopeLabel, ScopeMatch, ScopePattern, ScopePatternError,
@@ -1197,7 +1197,10 @@ impl WorkbenchCore {
         &mut self,
         outcome: CaptureStartOutcome,
     ) -> Result<CaptureSessionInfo, CaptureError> {
-        let session_id = self.listener.session_id().unwrap_or(self.next_capture_session);
+        let session_id = self
+            .listener
+            .session_id()
+            .unwrap_or(self.next_capture_session);
         match outcome.result {
             Ok(listener) => {
                 let info = CaptureSessionInfo {
@@ -1706,9 +1709,8 @@ impl WorkbenchCore {
         resp: &NewResponse,
     ) -> Result<StartedResponse, ProjectError> {
         let resp = resp.clone();
-        let (project_id, started) = self.with_project(move |p| {
-            (p.info().id.clone(), p.begin_response(exchange_id, &resp))
-        })?;
+        let (project_id, started) = self
+            .with_project(move |p| (p.info().id.clone(), p.begin_response(exchange_id, &resp)))?;
         let started = started?;
         self.push_notification(CoreNotification::ExchangeUpdated {
             project_id,
@@ -1749,9 +1751,8 @@ impl WorkbenchCore {
         finish: &FinishMessage,
     ) -> Result<ExchangeId, ProjectError> {
         let finish = finish.clone();
-        let (project_id, finished) = self.with_project(move |p| {
-            (p.info().id.clone(), p.finish_message(revision_id, &finish))
-        })?;
+        let (project_id, finished) = self
+            .with_project(move |p| (p.info().id.clone(), p.finish_message(revision_id, &finish)))?;
         let exchange_id = finished?;
         self.push_notification(CoreNotification::ExchangeUpdated {
             project_id,

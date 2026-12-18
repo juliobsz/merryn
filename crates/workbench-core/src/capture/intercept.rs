@@ -72,7 +72,12 @@ struct SessionTarget {
     explicit: Option<UpstreamTlsConnector>,
 }
 
-fn session_target(ctx: &ServerContext, host: &str, port: u16, explicit: Option<usize>) -> SessionTarget {
+fn session_target(
+    ctx: &ServerContext,
+    host: &str,
+    port: u16,
+    explicit: Option<usize>,
+) -> SessionTarget {
     match explicit.and_then(|i| ctx.overrides.get(i)) {
         Some(target) => SessionTarget {
             authority: target.authority(),
@@ -392,9 +397,10 @@ async fn run_session(
     let generation = mitm.generation();
     let label = format!(
         "inspected TLS session (leaf from project CA #{generation}); {}",
-        route_summary
-            .as_ref()
-            .map_or_else(|| "upstream trust: not attempted".to_string(), |r| r.summary())
+        route_summary.as_ref().map_or_else(
+            || "upstream trust: not attempted".to_string(),
+            |r| r.summary()
+        )
     );
     let ended = Some(now_ms());
     let duration = Some(elapsed_ms(&session.started_instant));
@@ -480,7 +486,11 @@ async fn run_session(
         .await;
 }
 
-async fn begin_inner(ctx: &ServerContext, peer: SocketAddr, protocol: &str) -> Option<ConnectionId> {
+async fn begin_inner(
+    ctx: &ServerContext,
+    peer: SocketAddr,
+    protocol: &str,
+) -> Option<ConnectionId> {
     ctx.writer
         .begin_connection(NewConnection {
             listener: ctx.listener_addr.to_string(),
@@ -588,7 +598,11 @@ where
 
 /// Serves a client that opened TLS directly on an invisible listener: the
 /// SNI name picks the host, the upstream is that host on port 443.
-pub(super) async fn serve_invisible_tls(stream: TcpStream, peer: SocketAddr, ctx: Arc<ServerContext>) {
+pub(super) async fn serve_invisible_tls(
+    stream: TcpStream,
+    peer: SocketAddr,
+    ctx: Arc<ServerContext>,
+) {
     let Ok(mitm) = ctx.engine.mitm() else {
         // Without a CA there is nothing to present; the client sees a close.
         return;
@@ -607,14 +621,26 @@ pub(super) async fn serve_invisible_tls(stream: TcpStream, peer: SocketAddr, ctx
     };
     let state = match accepted {
         Some((tls, Some(sni))) if !ctx.engine.config().is_pass_through(&sni) => {
+            let port = ctx.invisible_tls_port;
             let target = SessionTarget {
-                authority: sni.clone(),
+                authority: display_authority(&sni, port, 443),
                 connect_host: sni.clone(),
-                connect_port: 443,
+                connect_port: port,
                 explicit: None,
             };
             let route = Arc::new(TlsRoute::engine(sni));
-            match serve_inner(tls, conn_id, peer, &target, "https", Some(route), &ctx, &client).await {
+            match serve_inner(
+                tls,
+                conn_id,
+                peer,
+                &target,
+                "https",
+                Some(route),
+                &ctx,
+                &client,
+            )
+            .await
+            {
                 SessionEnd::Closed => ConnectionState::Closed,
                 SessionEnd::Stopped => ConnectionState::Interrupted,
                 _ => ConnectionState::Failed,

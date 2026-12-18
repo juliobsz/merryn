@@ -144,10 +144,6 @@ impl SessionHealth {
         self.failed_tx.subscribe()
     }
 
-    pub(crate) fn events(&self) -> &Arc<EventBus> {
-        &self.events
-    }
-
     pub(crate) fn first_error(&self) -> Option<String> {
         self.first_error
             .lock()
@@ -198,7 +194,12 @@ impl SessionHealth {
     /// Terminal state the engine's final sweep applies to records still
     /// active.
     fn sweep_finish(&self, ended_at_ms: i64) -> ActiveRecordsFinish {
-        sweep_finish(self.is_failed(), self.stop_cause(), self.is_cancelled(), ended_at_ms)
+        sweep_finish(
+            self.is_failed(),
+            self.stop_cause(),
+            self.is_cancelled(),
+            ended_at_ms,
+        )
     }
 }
 
@@ -424,10 +425,6 @@ impl CaptureWriter {
             .await;
     }
 
-    pub(crate) async fn begin_exchange(&self, req: NewRequest) -> Result<StartedExchange, String> {
-        self.begin_exchange_with_origin(req, None).await
-    }
-
     pub(crate) async fn begin_exchange_with_origin(
         &self,
         req: NewRequest,
@@ -548,7 +545,10 @@ impl CaptureWriter {
         .await
     }
 
-    pub(crate) async fn record_derived(&self, derived: DerivedRevision) -> Result<RevisionId, String> {
+    pub(crate) async fn record_derived(
+        &self,
+        derived: DerivedRevision,
+    ) -> Result<RevisionId, String> {
         let (tx, rx) = oneshot::channel();
         self.request(
             WriterCommand::RecordDerived {
@@ -1015,7 +1015,9 @@ fn run_writer(
                 };
                 match &res {
                     Ok(_) => events.push(updated(derived.exchange_id)),
-                    Err(ProjectError::InvalidArgument { .. } | ProjectError::RecordNotFound { .. }) => {}
+                    Err(
+                        ProjectError::InvalidArgument { .. } | ProjectError::RecordNotFound { .. },
+                    ) => {}
                     Err(err) => record_error(err),
                 }
                 let _ = reply.send(res);

@@ -1338,7 +1338,7 @@ fn stop_mid_stream_finalizes_reports_rebinds_and_starts_fresh_session() {
     let mut config = CaptureConfig::loopback(0);
     config.drain_timeout = Duration::from_millis(200);
     let first = core.start_capture(config.clone()).unwrap();
-    let mut old_wake = core.take_capture_wake().unwrap();
+    let old_wake = core.take_capture_wake().unwrap();
     let (mut c, o, release, id) = begin_stalled_stream(&core, first.bind_addr, "/stop-mid", SENT);
     assert!(read_live(&core, id).summary.state.is_active());
     core.poll_capture_events();

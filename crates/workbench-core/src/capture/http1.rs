@@ -235,6 +235,8 @@ pub(crate) struct ServerContext {
     pub(crate) listener_addr: SocketAddr,
     /// Serve non-proxy-aware clients (TLS routed by SNI).
     pub(crate) invisible: bool,
+    /// Upstream port of invisible TLS clients.
+    pub(crate) invisible_tls_port: u16,
     /// Writer scoped to this listener: it owns the records it begins.
     pub(crate) writer: CaptureWriter,
     pub(crate) shutdown_rx: watch::Receiver<bool>,
@@ -513,7 +515,10 @@ impl TlsRoute {
     pub(crate) fn summary(&self) -> String {
         let verified = self.verified.load(Ordering::Acquire);
         let rejected = *self.rejected.lock().unwrap_or_else(|p| p.into_inner());
-        let accepted = *self.accepted_invalid.lock().unwrap_or_else(|p| p.into_inner());
+        let accepted = *self
+            .accepted_invalid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         match (rejected, accepted) {
             (Some(category), _) => format!(
                 "upstream trust: {category} ({}); verified connections before rejection: {verified}",
@@ -695,7 +700,9 @@ pub(super) fn is_self_target(host: &str, port: u16, listener_addr: SocketAddr) -
         return listener_addr.ip().is_loopback() || wildcard;
     }
     match normalized.parse::<IpAddr>() {
-        Ok(ip) => ip == listener_addr.ip() || (wildcard && (ip.is_loopback() || ip.is_unspecified())),
+        Ok(ip) => {
+            ip == listener_addr.ip() || (wildcard && (ip.is_loopback() || ip.is_unspecified()))
+        }
         Err(_) => false,
     }
 }
@@ -848,7 +855,11 @@ enum HookWait<T> {
 
 /// Awaits hooks, abandoning them (dropping their futures) when the client
 /// leaves or the listener stops, so a paused hook never blocks either.
-async fn await_hooks<F: Future>(fut: F, ctx: &ServerContext, client: &ClientConn) -> HookWait<F::Output> {
+async fn await_hooks<F: Future>(
+    fut: F,
+    ctx: &ServerContext,
+    client: &ClientConn,
+) -> HookWait<F::Output> {
     let mut shutdown = ctx.shutdown_rx.clone();
     tokio::select! {
         biased;
@@ -902,7 +913,12 @@ fn concat(chunks: &[Bytes]) -> Vec<u8> {
 fn header_list(map: &HeaderMap) -> HeaderList {
     HeaderList(
         map.iter()
-            .map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .map(|(n, v)| {
+                (
+                    n.as_str().to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
             .collect(),
     )
 }
@@ -992,15 +1008,23 @@ async fn forward_started(
             None => Buffered::Complete(Vec::new()),
         };
         match buffered {
-            Buffered::Overflow(prefix, rx) => {
-                CaptureBody::prefixed(prefix, rx, req_content_length)
-            }
+            Buffered::Overflow(prefix, rx) => CaptureBody::prefixed(prefix, rx, req_content_length),
             Buffered::Failed => {
-                let outcome = finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+                let outcome = finish_req_pump(
+                    req_pump_handle.take(),
+                    &ctx.writer,
+                    started.request_revision_id,
+                )
+                .await;
                 return fail_request_body(&ctx, &started, outcome, started_instant).await;
             }
             Buffered::Complete(chunks) => {
-                let outcome = finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+                let outcome = finish_req_pump(
+                    req_pump_handle.take(),
+                    &ctx.writer,
+                    started.request_revision_id,
+                )
+                .await;
                 if !matches!(outcome, PumpResult::Complete) {
                     return fail_request_body(&ctx, &started, outcome, started_instant).await;
                 }
@@ -1094,7 +1118,12 @@ async fn forward_started(
     let origin_uri: Uri = match sent_target.parse() {
         Ok(uri) => uri,
         Err(err) => {
-            let _ = finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+            let _ = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
             fail_before_response(
                 &ctx.writer,
                 started.exchange_id,
@@ -1146,7 +1175,12 @@ async fn forward_started(
         None => match open_upstream(&ctx, &target, &route).await {
             Ok(sender) => sender,
             Err(failure) => {
-                let _ = finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+                let _ = finish_req_pump(
+                    req_pump_handle.take(),
+                    &ctx.writer,
+                    started.request_revision_id,
+                )
+                .await;
                 fail_before_response(
                     &ctx.writer,
                     started.exchange_id,
@@ -1157,7 +1191,7 @@ async fn forward_started(
                     started_instant,
                 )
                 .await;
-                return failure.response;
+                return *failure.response;
             }
         },
     };
@@ -1186,15 +1220,19 @@ async fn forward_started(
                     started_instant,
                 )
                 .await;
-                return failure.response;
+                return *failure.response;
             }
         }
     }
     let upstream_resp = match sent {
         Ok(resp) => resp,
         Err(err) => {
-            let req_outcome =
-                finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+            let req_outcome = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
             if matches!(req_outcome, PumpResult::Cancelled) || ctx.writer.scope().is_cancelled() {
                 return plain_response(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1290,8 +1328,12 @@ async fn forward_started(
     {
         Ok(sr) => sr,
         Err(_) => {
-            let _ =
-                finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+            let _ = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
             return plain_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Capture storage failed while recording response.\n",
@@ -1301,7 +1343,10 @@ async fn forward_started(
 
     let (resp_parts, mut resp_incoming) = upstream_resp.into_parts();
     let client_headers = copy_end_to_end_headers(&resp_parts.headers, resp_has_te);
-    let reason_ext = resp_parts.extensions.get::<hyper::ext::ReasonPhrase>().cloned();
+    let reason_ext = resp_parts
+        .extensions
+        .get::<hyper::ext::ReasonPhrase>()
+        .cloned();
     let respond = |status: StatusCode, headers: HeaderMap, body: CaptureBody| {
         let mut client_resp = Response::new(body);
         *client_resp.status_mut() = status;
@@ -1327,7 +1372,11 @@ async fn forward_started(
                     prefix = chunks;
                     complete = false;
                 }
-                Prebuffered::Failed { category, reason, storage } => {
+                Prebuffered::Failed {
+                    category,
+                    reason,
+                    storage,
+                } => {
                     let outcome = if storage {
                         TerminalOutcome::Failed
                     } else {
@@ -1338,8 +1387,15 @@ async fn forward_started(
                         error_category: Some(category),
                         reason: Some(reason.clone()),
                     };
-                    ctx.writer.finish_message(started_resp.revision_id, finish).await;
-                    let _ = finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+                    ctx.writer
+                        .finish_message(started_resp.revision_id, finish)
+                        .await;
+                    let _ = finish_req_pump(
+                        req_pump_handle.take(),
+                        &ctx.writer,
+                        started.request_revision_id,
+                    )
+                    .await;
                     let _ = ctx
                         .writer
                         .finish_exchange(
@@ -1365,8 +1421,12 @@ async fn forward_started(
             ctx.writer
                 .finish_message(started_resp.revision_id, FinishMessage::complete())
                 .await;
-            let req_result =
-                finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+            let req_result = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
             if matches!(req_result, PumpResult::Cancelled) {
                 return plain_response(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1437,8 +1497,13 @@ async fn forward_started(
                 )
                 .await;
             }
-            let mut finish =
-                final_exchange_finish(TerminalOutcome::Complete, None, None, req_result, &started_instant);
+            let mut finish = final_exchange_finish(
+                TerminalOutcome::Complete,
+                None,
+                None,
+                req_result,
+                &started_instant,
+            );
             if finish.reason.is_none() {
                 finish.reason = upstream_note.clone();
             }
@@ -1448,12 +1513,19 @@ async fn forward_started(
                 .await;
             if run.applied_by.is_some() {
                 let status = StatusCode::from_u16(draft.status).unwrap_or(resp_status);
-                let headers = edited_headers(&draft.headers, draft.body.len(), !resp_cannot_have_body);
-                let mut response = respond(status, headers, CaptureBody::full_bytes(Bytes::from(draft.body)));
-                if status != resp_status || draft.reason != resp_reason.clone().unwrap_or_default() {
-                    if let Ok(reason) = hyper::ext::ReasonPhrase::try_from(draft.reason.into_bytes()) {
-                        response.extensions_mut().insert(reason);
-                    }
+                let headers =
+                    edited_headers(&draft.headers, draft.body.len(), !resp_cannot_have_body);
+                let mut response = respond(
+                    status,
+                    headers,
+                    CaptureBody::full_bytes(Bytes::from(draft.body)),
+                );
+                if (status != resp_status
+                    || draft.reason != resp_reason.clone().unwrap_or_default())
+                    && let Ok(reason) =
+                        hyper::ext::ReasonPhrase::try_from(draft.reason.into_bytes())
+                {
+                    response.extensions_mut().insert(reason);
                 }
                 return response;
             }
@@ -1494,13 +1566,22 @@ async fn forward_started(
             )
             .await;
         });
-        CaptureBody::streaming_tracked(std::mem::take(&mut prefix), rx, resp_content_length, delivered)
+        CaptureBody::streaming_tracked(
+            std::mem::take(&mut prefix),
+            rx,
+            resp_content_length,
+            delivered,
+        )
     } else {
         // No response body (HEAD, 204, 304, 1xx): wait for request body pump,
         // finalize response and exchange, and await SQLite commit before
         // returning the response to the client.
-        let req_result =
-            finish_req_pump(req_pump_handle.take(), &ctx.writer, started.request_revision_id).await;
+        let req_result = finish_req_pump(
+            req_pump_handle.take(),
+            &ctx.writer,
+            started.request_revision_id,
+        )
+        .await;
         if matches!(req_result, PumpResult::Cancelled) {
             return plain_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1510,8 +1591,13 @@ async fn forward_started(
         ctx.writer
             .finish_message(started_resp.revision_id, FinishMessage::complete())
             .await;
-        let mut finish =
-            final_exchange_finish(TerminalOutcome::Complete, None, None, req_result, &started_instant);
+        let mut finish = final_exchange_finish(
+            TerminalOutcome::Complete,
+            None,
+            None,
+            req_result,
+            &started_instant,
+        );
         if finish.reason.is_none() {
             finish.reason = upstream_note.clone();
         }
@@ -1635,7 +1721,13 @@ async fn fail_request_body(
         .writer
         .finish_exchange(
             started.exchange_id,
-            final_exchange_finish(TerminalOutcome::Complete, None, None, outcome, &started_instant),
+            final_exchange_finish(
+                TerminalOutcome::Complete,
+                None,
+                None,
+                outcome,
+                &started_instant,
+            ),
             true,
         )
         .await;
@@ -1695,7 +1787,7 @@ async fn finish_dropped(
 struct UpstreamFailure {
     category: ErrorCategory,
     reason: String,
-    response: Response<CaptureBody>,
+    response: Box<Response<CaptureBody>>,
 }
 
 /// Dials, authenticates and handshakes a new upstream HTTP/1.1 connection.
@@ -1721,10 +1813,10 @@ async fn open_upstream(
         Err(err) => Err(UpstreamFailure {
             category: ErrorCategory::ProtocolError,
             reason: format!("upstream HTTP/1.1 handshake failed: {err}"),
-            response: plain_response(
+            response: Box::new(plain_response(
                 StatusCode::BAD_GATEWAY,
                 "Upstream HTTP/1.1 handshake failed.\n",
-            ),
+            )),
         }),
     }
 }
@@ -1749,7 +1841,10 @@ async fn connect_upstream(
             Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out")),
         }
     } else {
-        config.dialer.connect(connect_host, target.connect_port).await
+        config
+            .dialer
+            .connect(connect_host, target.connect_port)
+            .await
     };
     let tcp = match dialed {
         Ok(stream) => {
@@ -1763,10 +1858,10 @@ async fn connect_upstream(
                     "timed out connecting to {}:{}",
                     target.connect_host, target.connect_port
                 ),
-                response: plain_response(
+                response: Box::new(plain_response(
                     StatusCode::GATEWAY_TIMEOUT,
                     "Upstream connection timed out.\n",
-                ),
+                )),
             });
         }
         Err(err) => {
@@ -1776,7 +1871,10 @@ async fn connect_upstream(
                     "could not connect to {}:{}: {err}",
                     target.connect_host, target.connect_port
                 ),
-                response: plain_response(StatusCode::BAD_GATEWAY, "Upstream connection failed.\n"),
+                response: Box::new(plain_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Upstream connection failed.\n",
+                )),
             });
         }
     };
@@ -1801,10 +1899,10 @@ async fn connect_upstream(
                 return Err(UpstreamFailure {
                     category: ErrorCategory::UpstreamConnectFailed,
                     reason: format!("upstream TLS is not configured: {reason}"),
-                    response: plain_response(
+                    response: Box::new(plain_response(
                         StatusCode::BAD_GATEWAY,
                         "Upstream TLS is not configured.\n",
-                    ),
+                    )),
                 });
             }
         },
@@ -1834,7 +1932,7 @@ async fn connect_upstream(
             Err(UpstreamFailure {
                 category: ErrorCategory::UpstreamConnectFailed,
                 reason: err.to_string(),
-                response,
+                response: Box::new(response),
             })
         }
     }
@@ -2107,14 +2205,10 @@ async fn pump_response_body(
 
     // Wait for SQLite commit before dropping `tx` (which signals EOF to the
     // client) so the exchange is durable as soon as the client receives EOF.
-    let _ = ctx
-        .writer
-        .finish_exchange(exchange_id, finish, true)
-        .await;
+    let _ = ctx.writer.finish_exchange(exchange_id, finish, true).await;
 
     drop(tx);
 }
-
 
 pub(super) async fn fail_before_response(
     writer: &CaptureWriter,

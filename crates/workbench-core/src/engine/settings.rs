@@ -47,6 +47,8 @@ pub struct ListenerSpec {
     /// Serve non-proxy-aware clients: plain HTTP routed by `Host`, TLS routed
     /// by SNI (to port 443).
     pub invisible: bool,
+    /// Upstream port invisible TLS clients are routed to.
+    pub invisible_tls_port: u16,
     /// Start this listener when the project opens.
     pub auto_start: bool,
 }
@@ -57,6 +59,7 @@ impl Default for ListenerSpec {
             bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
             allow_remote: false,
             invisible: false,
+            invisible_tls_port: 443,
             auto_start: false,
         }
     }
@@ -206,7 +209,10 @@ impl HostPattern {
     }
 }
 
-pub(crate) fn compile_patterns(field: &str, raw: &[String]) -> Result<Vec<HostPattern>, SettingsError> {
+pub(crate) fn compile_patterns(
+    field: &str,
+    raw: &[String],
+) -> Result<Vec<HostPattern>, SettingsError> {
     raw.iter()
         .map(|p| HostPattern::parse(p).map_err(|reason| settings_error(field, reason)))
         .collect()
@@ -303,7 +309,11 @@ mod tests {
         assert_eq!(back, settings);
         let partial: ProxySettings = serde_json::from_str("{\"pass_through\":[\"x\"]}").unwrap();
         assert!(partial.tls.intercept && partial.tls.trust_native_roots);
-        assert!(RuntimeConfig::compile(settings).unwrap().is_pass_through("www.bank.test"));
+        assert!(
+            RuntimeConfig::compile(settings)
+                .unwrap()
+                .is_pass_through("www.bank.test")
+        );
         let remote = ProxySettings {
             listeners: vec![ListenerSpec {
                 bind: "0.0.0.0:8080".parse().unwrap(),

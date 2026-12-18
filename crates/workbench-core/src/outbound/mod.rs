@@ -93,7 +93,9 @@ fn normalize(raw: &[u8], target: &Target) -> Result<Vec<u8>, SendError> {
         req.target = req.origin_form().to_string();
     }
     if req.headers.get("host").is_none() {
-        req.headers.0.insert(0, ("Host".to_string(), authority(target)));
+        req.headers
+            .0
+            .insert(0, ("Host".to_string(), authority(target)));
     }
     req.fix_content_length();
     Ok(req.to_bytes())
@@ -261,7 +263,10 @@ async fn perform(
                         "response body truncated at {} bytes",
                         options.max_response_bytes
                     ));
-                    (TerminalOutcome::Truncated, Some(ErrorCategory::LimitExceeded))
+                    (
+                        TerminalOutcome::Truncated,
+                        Some(ErrorCategory::LimitExceeded),
+                    )
                 } else {
                     (TerminalOutcome::Complete, None)
                 };
@@ -326,7 +331,9 @@ async fn perform(
             Ok(recorded) => exchange_id = Some(recorded.exchange_id.as_i64()),
             Err(err) => {
                 if result.is_ok() {
-                    return Err(SendError::Io(format!("could not record the exchange: {err}")));
+                    return Err(SendError::Io(format!(
+                        "could not record the exchange: {err}"
+                    )));
                 }
             }
         }
