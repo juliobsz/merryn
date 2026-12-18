@@ -13,7 +13,7 @@
 //! stays visible even when the database can no longer record it. When the
 //! session ends, the writer finalizes every record still active (M2.2).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,115 +26,68 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use super::StopCause;
 #[cfg(any(test, feature = "test-faults"))]
 use super::faults::StorageFaults;
+use crate::engine::events::{EngineEvent, EventBus};
 use crate::project::{
-    ActiveRecordsFinish, BodyId, ConnectionId, ConnectionState, DEFAULT_BODY_CHUNK_SIZE,
-    ErrorCategory, ExchangeId, FinishExchange, FinishMessage, NewConnection, NewRequest,
-    NewResponse, Project, ProjectError, ProjectId, RecoveryReport, RevisionId, StartedExchange,
-    StartedResponse, TerminalOutcome,
+    ActiveRecordsFinish, BodyId, CompleteExchange, ConnectionId, ConnectionState,
+    DEFAULT_BODY_CHUNK_SIZE, DerivedRevision, ErrorCategory, ExchangeId, ExchangeOrigin,
+    FinishExchange, FinishMessage, NewConnection, NewRequest, NewResponse, Project, ProjectError,
+    ProjectId, RecordedExchange, RecoveryReport, RevisionId, StartedExchange, StartedResponse,
+    TerminalOutcome,
 };
 
-/// Committed state changes emitted by a capture session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CaptureEvent {
-    ExchangeRecorded {
-        session_id: u64,
-        project_id: ProjectId,
-        exchange_id: ExchangeId,
-        seq: i64,
-    },
-    ExchangeUpdated {
-        session_id: u64,
-        project_id: ProjectId,
-        exchange_id: ExchangeId,
-    },
-    SessionFailed {
-        session_id: u64,
-        project_id: ProjectId,
-        message: String,
-    },
-}
+/// Owner of records not created by a listener (outbound sends, direct core
+/// writes).
+pub(crate) const ENGINE_OWNER: u64 = 0;
 
-/// Shared bounded event queue from a capture session to `WorkbenchCore` and the
-/// UI, paired with a coalescing `watch` wakeup channel.
+/// Records-owning scope: one per listener, plus the engine scope. A scope
+/// that stops cancels its own streams and finalizes only its own records.
 #[derive(Debug)]
-pub struct CaptureEventBus {
-    capacity: usize,
-    events: Mutex<VecDeque<CaptureEvent>>,
-    dropped: Mutex<usize>,
-    wake_tx: watch::Sender<u64>,
+pub(crate) struct ListenerScope {
+    pub(crate) id: u64,
+    cancelled: AtomicBool,
+    stop_cause: Mutex<StopCause>,
 }
 
-impl CaptureEventBus {
-    pub fn new(capacity: usize) -> (Arc<Self>, watch::Receiver<u64>) {
-        let (wake_tx, wake_rx) = watch::channel(0u64);
-        let bus = Arc::new(Self {
-            capacity: capacity.max(1),
-            events: Mutex::new(VecDeque::with_capacity(capacity.max(1))),
-            dropped: Mutex::new(0),
-            wake_tx,
-        });
-        (bus, wake_rx)
+impl ListenerScope {
+    pub(crate) fn new(id: u64) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            cancelled: AtomicBool::new(false),
+            stop_cause: Mutex::new(StopCause::Stop),
+        })
     }
 
-    pub fn push(&self, event: CaptureEvent) {
-        {
-            let mut queue = self
-                .events
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if queue.len() == self.capacity {
-                // Never evict a session failure: it must stay visible.
-                let victim = queue
-                    .iter()
-                    .position(|e| !matches!(e, CaptureEvent::SessionFailed { .. }));
-                match victim {
-                    Some(index) => {
-                        queue.remove(index);
-                    }
-                    None => {
-                        queue.pop_front();
-                    }
-                }
-                let mut dropped = self
-                    .dropped
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                *dropped = dropped.saturating_add(1);
-            }
-            queue.push_back(event);
-        }
-        self.wake_tx.send_modify(|seq| *seq = seq.wrapping_add(1));
+    pub(crate) fn mark_cancelled(&self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 
-    pub fn drain(&self) -> (Vec<CaptureEvent>, usize) {
-        let events = {
-            let mut queue = self
-                .events
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            queue.drain(..).collect()
-        };
-        let dropped = {
-            let mut d = self
-                .dropped
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            std::mem::take(&mut *d)
-        };
-        (events, dropped)
+    /// Whether the drain period expired (or storage failed) and the scope is
+    /// cancelling its remaining streams. A task that sees its stream break
+    /// after this leaves the record to the scope's final sweep instead of
+    /// blaming the client or origin.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_stop_cause(&self, cause: StopCause) {
+        *self.stop_cause.lock().unwrap_or_else(|p| p.into_inner()) = cause;
+    }
+
+    pub(crate) fn stop_cause(&self) -> StopCause {
+        *self.stop_cause.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
-/// Shared, in-memory health of one capture session, owned jointly by the
-/// network tasks, the blocking writer and `ActiveCapture`. The first fatal
-/// error survives here even if SQLite can no longer store it.
+/// Shared, in-memory storage health of one engine, owned jointly by the
+/// network tasks, the blocking writer and the engine. The first fatal error
+/// survives here even if SQLite can no longer store it.
 pub(crate) struct SessionHealth {
-    session_id: u64,
     project_id: ProjectId,
     failed: AtomicBool,
     first_error: Mutex<Option<String>>,
-    events: Arc<CaptureEventBus>,
-    shutdown: watch::Sender<bool>,
+    events: Arc<EventBus>,
+    /// Raised once storage fails; every listener stops admission.
+    failed_tx: watch::Sender<bool>,
     /// Commands the writer has finished; advances while storage makes progress.
     progress: AtomicU64,
     /// Set when the drain period expired and remaining streams are cancelled.
@@ -145,19 +98,14 @@ pub(crate) struct SessionHealth {
 }
 
 impl SessionHealth {
-    pub(crate) fn new(
-        session_id: u64,
-        project_id: ProjectId,
-        events: Arc<CaptureEventBus>,
-        shutdown: watch::Sender<bool>,
-    ) -> Arc<Self> {
+    pub(crate) fn new(project_id: ProjectId, events: Arc<EventBus>) -> Arc<Self> {
+        let (failed_tx, _) = watch::channel(false);
         Arc::new(Self {
-            session_id,
             project_id,
             failed: AtomicBool::new(false),
             first_error: Mutex::new(None),
             events,
-            shutdown,
+            failed_tx,
             progress: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
             stop_cause: Mutex::new(StopCause::Stop),
@@ -184,12 +132,16 @@ impl SessionHealth {
             *first = Some(message.clone());
         }
         self.failed.store(true, Ordering::Release);
-        let _ = self.shutdown.send(true);
-        self.events.push(CaptureEvent::SessionFailed {
-            session_id: self.session_id,
+        self.failed_tx.send_replace(true);
+        self.events.push(EngineEvent::StorageFailed {
             project_id: self.project_id.clone(),
             message,
         });
+    }
+
+    /// Resolves to `true` once storage has failed.
+    pub(crate) fn watch_failed(&self) -> watch::Receiver<bool> {
+        self.failed_tx.subscribe()
     }
 
     pub(crate) fn first_error(&self) -> Option<String> {
@@ -239,9 +191,28 @@ impl SessionHealth {
         self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
     }
 
-    /// Terminal state the final sweep applies to records still active.
+    /// Terminal state the engine's final sweep applies to records still
+    /// active.
     fn sweep_finish(&self, ended_at_ms: i64) -> ActiveRecordsFinish {
-        if self.is_failed() {
+        sweep_finish(
+            self.is_failed(),
+            self.stop_cause(),
+            self.is_cancelled(),
+            ended_at_ms,
+        )
+    }
+}
+
+/// Terminal state a sweep applies to records still active when a listener
+/// (or the engine) ends.
+pub(crate) fn sweep_finish(
+    storage_failed: bool,
+    cause: StopCause,
+    cancelled: bool,
+    ended_at_ms: i64,
+) -> ActiveRecordsFinish {
+    {
+        if storage_failed {
             return ActiveRecordsFinish {
                 outcome: TerminalOutcome::Failed,
                 error_category: ErrorCategory::StorageError,
@@ -249,8 +220,7 @@ impl SessionHealth {
                 ended_at_ms: Some(ended_at_ms),
             };
         }
-        let cause = self.stop_cause();
-        let reason = if self.is_cancelled() {
+        let reason = if cancelled {
             format!("{}; drain period expired", cause.reason())
         } else {
             cause.reason().to_string()
@@ -277,8 +247,11 @@ impl Drop for QueuedBytes {
     }
 }
 
+type ExecFn = Box<dyn FnOnce(&mut Project) + Send>;
+
 enum WriterCommand {
     BeginConnection {
+        owner: u64,
         spec: NewConnection,
         reply: oneshot::Sender<Result<ConnectionId, ProjectError>>,
     },
@@ -288,7 +261,9 @@ enum WriterCommand {
         ended_at_ms: Option<i64>,
     },
     BeginExchange {
+        owner: u64,
         req: NewRequest,
+        origin: Option<ExchangeOrigin>,
         reply: oneshot::Sender<Result<StartedExchange, ProjectError>>,
     },
     BeginResponse {
@@ -310,6 +285,25 @@ enum WriterCommand {
         finish: FinishExchange,
         reply: Option<oneshot::Sender<Result<(), ProjectError>>>,
     },
+    RecordComplete {
+        exchange: Box<CompleteExchange>,
+        reply: oneshot::Sender<Result<RecordedExchange, ProjectError>>,
+    },
+    RecordDerived {
+        derived: Box<DerivedRevision>,
+        reply: oneshot::Sender<Result<RevisionId, ProjectError>>,
+    },
+    /// Finalizes every record `owner` created that is still active.
+    FinalizeOwner {
+        owner: u64,
+        finish: ActiveRecordsFinish,
+        reply: oneshot::Sender<Result<RecoveryReport, ProjectError>>,
+    },
+    /// Runs a closure on the project (direct core API while the engine owns
+    /// the project). Not subject to injected faults.
+    Exec(ExecFn),
+    #[cfg(any(test, feature = "test-faults"))]
+    SetFaults(StorageFaults),
 }
 
 impl WriterCommand {
@@ -322,8 +316,9 @@ impl WriterCommand {
     }
 }
 
-/// Async handle used by capture tasks to submit bounded writes to the blocking
-/// SQLite writer thread.
+/// Async handle used by capture tasks and outbound sends to submit bounded
+/// writes to the blocking SQLite writer thread. Each clone belongs to one
+/// [`ListenerScope`], which owns the records it begins.
 #[derive(Clone)]
 pub(crate) struct CaptureWriter {
     tx: mpsc::Sender<WriterCommand>,
@@ -331,6 +326,7 @@ pub(crate) struct CaptureWriter {
     chunk_limit: usize,
     health: Arc<SessionHealth>,
     stall_timeout: Duration,
+    scope: Arc<ListenerScope>,
 }
 
 impl CaptureWriter {
@@ -342,9 +338,21 @@ impl CaptureWriter {
         &self.health
     }
 
+    pub(crate) fn scope(&self) -> &Arc<ListenerScope> {
+        &self.scope
+    }
+
+    /// A writer whose records belong to `scope`.
+    pub(crate) fn with_scope(&self, scope: Arc<ListenerScope>) -> Self {
+        Self {
+            scope,
+            ..self.clone()
+        }
+    }
+
     /// Awaits `fut` while the writer keeps making progress. If the writer
-    /// completes no command for a whole stall period, the session fails with
-    /// a storage stall and the wait is abandoned.
+    /// completes no command for a whole stall period, storage fails with a
+    /// stall and the wait is abandoned.
     async fn await_progress<F: Future>(&self, fut: F) -> Result<F::Output, String> {
         let mut fut = std::pin::pin!(fut);
         loop {
@@ -391,8 +399,15 @@ impl CaptureWriter {
         spec: NewConnection,
     ) -> Result<ConnectionId, String> {
         let (tx, rx) = oneshot::channel();
-        self.request(WriterCommand::BeginConnection { spec, reply: tx }, rx)
-            .await
+        self.request(
+            WriterCommand::BeginConnection {
+                owner: self.scope.id,
+                spec,
+                reply: tx,
+            },
+            rx,
+        )
+        .await
     }
 
     pub(crate) async fn finish_connection(
@@ -410,10 +425,22 @@ impl CaptureWriter {
             .await;
     }
 
-    pub(crate) async fn begin_exchange(&self, req: NewRequest) -> Result<StartedExchange, String> {
+    pub(crate) async fn begin_exchange_with_origin(
+        &self,
+        req: NewRequest,
+        origin: Option<ExchangeOrigin>,
+    ) -> Result<StartedExchange, String> {
         let (tx, rx) = oneshot::channel();
-        self.request(WriterCommand::BeginExchange { req, reply: tx }, rx)
-            .await
+        self.request(
+            WriterCommand::BeginExchange {
+                owner: self.scope.id,
+                req,
+                origin,
+                reply: tx,
+            },
+            rx,
+        )
+        .await
     }
 
     pub(crate) async fn begin_response(
@@ -502,18 +529,94 @@ impl CaptureWriter {
             .await
         }
     }
+
+    pub(crate) async fn record_complete(
+        &self,
+        exchange: CompleteExchange,
+    ) -> Result<RecordedExchange, String> {
+        let (tx, rx) = oneshot::channel();
+        self.request(
+            WriterCommand::RecordComplete {
+                exchange: Box::new(exchange),
+                reply: tx,
+            },
+            rx,
+        )
+        .await
+    }
+
+    pub(crate) async fn record_derived(
+        &self,
+        derived: DerivedRevision,
+    ) -> Result<RevisionId, String> {
+        let (tx, rx) = oneshot::channel();
+        self.request(
+            WriterCommand::RecordDerived {
+                derived: Box::new(derived),
+                reply: tx,
+            },
+            rx,
+        )
+        .await
+    }
+
+    /// Finalizes the records of `owner` still active. Not bounded by the
+    /// stall timeout: it runs once a listener has stopped.
+    pub(crate) async fn finalize_owner(
+        &self,
+        owner: u64,
+        finish: ActiveRecordsFinish,
+    ) -> Result<RecoveryReport, String> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(WriterCommand::FinalizeOwner {
+                owner,
+                finish,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "capture writer stopped".to_string())?;
+        rx.await
+            .map_err(|_| "capture writer dropped before responding".to_string())?
+            .map_err(|err| err.to_string())
+    }
+
+    /// Runs `f` on the project on the writer thread and returns its result.
+    pub(crate) fn exec_blocking<R, F>(&self, f: F) -> Result<R, ProjectError>
+    where
+        F: FnOnce(&mut Project) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job: ExecFn = Box::new(move |project| {
+            let _ = tx.send(f(project));
+        });
+        self.tx
+            .blocking_send(WriterCommand::Exec(job))
+            .map_err(|_| ProjectError::InvalidState {
+                reason: "the engine writer has stopped",
+            })?;
+        rx.recv().map_err(|_| ProjectError::InvalidState {
+            reason: "the engine writer stopped before running the request",
+        })
+    }
+
+    #[cfg(any(test, feature = "test-faults"))]
+    pub(crate) fn set_faults_blocking(&self, faults: StorageFaults) {
+        let _ = self.tx.blocking_send(WriterCommand::SetFaults(faults));
+    }
 }
 
-/// What the writer thread hands back when its session ends.
+/// What the writer thread hands back when the engine ends.
 pub(crate) struct WriterExit {
     pub(crate) project: Project,
-    /// First fatal session error, plus any failure to record the final sweep.
+    /// First fatal error, plus any failure to record the final sweep.
     pub(crate) write_error: Option<String>,
     /// Records the final sweep finalized because they were still active.
     pub(crate) swept: RecoveryReport,
 }
 
-/// Settings for one capture session's blocking writer.
+/// Settings for the engine's blocking writer.
 pub(crate) struct WriterSettings {
     pub(crate) max_queued_messages: usize,
     pub(crate) max_queued_bytes: usize,
@@ -532,7 +635,6 @@ impl WriterThread {
         settings: WriterSettings,
         health: Arc<SessionHealth>,
     ) -> Result<(CaptureWriter, Self), Box<(Project, std::io::Error)>> {
-        let session_id = health.session_id;
         let chunk_limit = DEFAULT_BODY_CHUNK_SIZE;
         let msg_cap = settings.max_queued_messages.max(8);
         let byte_cap = settings.max_queued_bytes.max(chunk_limit);
@@ -545,7 +647,7 @@ impl WriterThread {
         let faults = settings.faults.clone();
 
         let handle = match thread::Builder::new()
-            .name(format!("wb-capture-writer-{session_id}"))
+            .name("wb-engine-writer".to_string())
             .spawn(move || {
                 let project = thread_project
                     .lock()
@@ -577,6 +679,7 @@ impl WriterThread {
             chunk_limit,
             health,
             stall_timeout: settings.stall_timeout,
+            scope: ListenerScope::new(ENGINE_OWNER),
         };
         Ok((writer, Self { handle }))
     }
@@ -584,7 +687,38 @@ impl WriterThread {
     pub(crate) fn join(self) -> WriterExit {
         self.handle
             .join()
-            .expect("capture writer thread panicked unexpectedly")
+            .expect("engine writer thread panicked unexpectedly")
+    }
+}
+
+/// Active records begun by each owner, removed as they finish.
+#[derive(Default)]
+struct Owners {
+    exchanges: HashMap<ExchangeId, u64>,
+    connections: HashMap<ConnectionId, u64>,
+}
+
+impl Owners {
+    fn take(&mut self, owner: u64) -> (Vec<ExchangeId>, Vec<ConnectionId>) {
+        let exchanges: Vec<_> = self
+            .exchanges
+            .iter()
+            .filter(|(_, o)| **o == owner)
+            .map(|(id, _)| *id)
+            .collect();
+        let connections: Vec<_> = self
+            .connections
+            .iter()
+            .filter(|(_, o)| **o == owner)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &exchanges {
+            self.exchanges.remove(id);
+        }
+        for id in &connections {
+            self.connections.remove(id);
+        }
+        (exchanges, connections)
     }
 }
 
@@ -672,9 +806,8 @@ fn run_writer(
     mut project: Project,
     mut rx: mpsc::Receiver<WriterCommand>,
     health: &Arc<SessionHealth>,
-    #[cfg(any(test, feature = "test-faults"))] faults: Option<StorageFaults>,
+    #[cfg(any(test, feature = "test-faults"))] mut faults: Option<StorageFaults>,
 ) -> WriterExit {
-    let session_id = health.session_id;
     let project_id = project.info().id.clone();
     let events = Arc::clone(&health.events);
     let record_error = |err: &ProjectError| health.fail(persistence_message(err));
@@ -683,6 +816,11 @@ fn run_writer(
     // queued success finalization of its message or exchange is downgraded to
     // a storage failure. Entries are removed as records finish.
     let mut tracker = BodyTracker::default();
+    let mut owners = Owners::default();
+    let updated = |exchange_id| EngineEvent::ExchangeUpdated {
+        project_id: project_id.clone(),
+        exchange_id,
+    };
 
     #[cfg(any(test, feature = "test-faults"))]
     if let Some(faults) = &faults {
@@ -691,20 +829,26 @@ fn run_writer(
 
     while let Some(cmd) = rx.blocking_recv() {
         #[cfg(any(test, feature = "test-faults"))]
-        let injected = faults
-            .as_ref()
-            .and_then(|f| f.before_command(cmd.append_len(), &project));
+        let injected = match &cmd {
+            WriterCommand::Exec(_) | WriterCommand::SetFaults(_) => None,
+            _ => faults
+                .as_ref()
+                .and_then(|f| f.before_command(cmd.append_len(), &project)),
+        };
         #[cfg(not(any(test, feature = "test-faults")))]
         let injected: Option<ProjectError> = None;
 
         match cmd {
-            WriterCommand::BeginConnection { spec, reply } => {
+            WriterCommand::BeginConnection { owner, spec, reply } => {
                 let res = match injected {
                     Some(err) => Err(err),
                     None => project.begin_connection(&spec),
                 };
-                if let Err(err) = &res {
-                    record_error(err);
+                match &res {
+                    Ok(id) => {
+                        owners.connections.insert(*id, owner);
+                    }
+                    Err(err) => record_error(err),
                 }
                 let _ = reply.send(res);
             }
@@ -713,6 +857,7 @@ fn run_writer(
                 state,
                 ended_at_ms,
             } => {
+                owners.connections.remove(&id);
                 let res = match injected {
                     Some(err) => Err(err),
                     None => project.finish_connection(id, state, ended_at_ms),
@@ -724,23 +869,33 @@ fn run_writer(
                     record_error(&err);
                 }
             }
-            WriterCommand::BeginExchange { req, reply } => {
+            WriterCommand::BeginExchange {
+                owner,
+                req,
+                origin,
+                reply,
+            } => {
                 let res = match injected {
                     Some(err) => Err(err),
-                    None => project.begin_exchange(&req),
+                    None => match &origin {
+                        Some(origin) => project.begin_exchange_with_origin(&req, origin),
+                        None => project.begin_exchange(&req),
+                    },
                 };
                 match &res {
                     Ok(started) => {
+                        owners.exchanges.insert(started.exchange_id, owner);
                         tracker.revision_started(
                             started.exchange_id,
                             started.request_revision_id,
                             started.request_body_id,
                         );
-                        events.push(CaptureEvent::ExchangeRecorded {
-                            session_id,
+                        events.push(EngineEvent::ExchangeRecorded {
                             project_id: project_id.clone(),
                             exchange_id: started.exchange_id,
                             seq: started.seq,
+                            listener_id: (owner != ENGINE_OWNER).then_some(owner),
+                            source: origin.map_or_else(|| "proxy".to_string(), |o| o.source),
                         });
                     }
                     Err(err) => record_error(err),
@@ -759,11 +914,7 @@ fn run_writer(
                 match &res {
                     Ok(started) => {
                         tracker.revision_started(exchange_id, started.revision_id, started.body_id);
-                        events.push(CaptureEvent::ExchangeUpdated {
-                            session_id,
-                            project_id: project_id.clone(),
-                            exchange_id,
-                        });
+                        events.push(updated(exchange_id));
                     }
                     Err(err) => record_error(err),
                 }
@@ -787,13 +938,7 @@ fn run_writer(
                     tracker.mark_body_failed(body_id);
                 }
                 match res {
-                    Ok((_, Some(exchange_id))) => {
-                        events.push(CaptureEvent::ExchangeUpdated {
-                            session_id,
-                            project_id: project_id.clone(),
-                            exchange_id,
-                        });
-                    }
+                    Ok((_, Some(exchange_id))) => events.push(updated(exchange_id)),
                     Ok((_, None)) => {}
                     Err(err) => {
                         if !matches!(err, ProjectError::InvalidState { .. }) {
@@ -813,11 +958,7 @@ fn run_writer(
                     None => project.finish_message(revision_id, &finish),
                 };
                 match res {
-                    Ok(exchange_id) => events.push(CaptureEvent::ExchangeUpdated {
-                        session_id,
-                        project_id: project_id.clone(),
-                        exchange_id,
-                    }),
+                    Ok(exchange_id) => events.push(updated(exchange_id)),
                     Err(err) => {
                         if !matches!(err, ProjectError::InvalidState { .. }) {
                             record_error(&err);
@@ -830,17 +971,14 @@ fn run_writer(
                 finish,
                 reply,
             } => {
+                owners.exchanges.remove(&exchange_id);
                 let finish = tracker.finish_exchange(exchange_id, finish);
                 let res = match injected {
                     Some(err) => Err(err),
                     None => project.finish_exchange(exchange_id, &finish),
                 };
                 match &res {
-                    Ok(()) => events.push(CaptureEvent::ExchangeUpdated {
-                        session_id,
-                        project_id: project_id.clone(),
-                        exchange_id,
-                    }),
+                    Ok(()) => events.push(updated(exchange_id)),
                     Err(err) => {
                         if !matches!(err, ProjectError::InvalidState { .. }) {
                             record_error(err);
@@ -851,12 +989,71 @@ fn run_writer(
                     let _ = reply.send(res);
                 }
             }
+            WriterCommand::RecordComplete { exchange, reply } => {
+                let res = match injected {
+                    Some(err) => Err(err),
+                    None => project.record_complete_exchange(&exchange),
+                };
+                match &res {
+                    Ok(recorded) => events.push(EngineEvent::ExchangeRecorded {
+                        project_id: project_id.clone(),
+                        exchange_id: recorded.exchange_id,
+                        seq: recorded.seq,
+                        listener_id: None,
+                        source: exchange.origin.source.clone(),
+                    }),
+                    // Invalid input is the caller's error, not a storage failure.
+                    Err(ProjectError::InvalidArgument { .. }) => {}
+                    Err(err) => record_error(err),
+                }
+                let _ = reply.send(res);
+            }
+            WriterCommand::RecordDerived { derived, reply } => {
+                let res = match injected {
+                    Some(err) => Err(err),
+                    None => project.record_derived_revision(&derived),
+                };
+                match &res {
+                    Ok(_) => events.push(updated(derived.exchange_id)),
+                    Err(
+                        ProjectError::InvalidArgument { .. } | ProjectError::RecordNotFound { .. },
+                    ) => {}
+                    Err(err) => record_error(err),
+                }
+                let _ = reply.send(res);
+            }
+            WriterCommand::FinalizeOwner {
+                owner,
+                finish,
+                reply,
+            } => {
+                let (exchanges, connections) = owners.take(owner);
+                for id in &exchanges {
+                    let _ = tracker.finish_exchange(*id, FinishExchange::complete(None, None));
+                }
+                let res = match injected {
+                    Some(err) => Err(err),
+                    None => project.finalize_records(&exchanges, &connections, &finish),
+                };
+                if matches!(&res, Ok(report) if report.exchanges_interrupted > 0) {
+                    for id in &exchanges {
+                        events.push(updated(*id));
+                    }
+                }
+                let _ = reply.send(res);
+            }
+            WriterCommand::Exec(job) => job(&mut project),
+            #[cfg(any(test, feature = "test-faults"))]
+            WriterCommand::SetFaults(new_faults) => {
+                new_faults.on_writer_start(&mut project);
+                faults = Some(new_faults);
+            }
         }
         health.progress.fetch_add(1, Ordering::AcqRel);
     }
 
     // Every sender is gone: the network runtime has shut down, so no task can
-    // still write. Finalize whatever this session left active.
+    // still write. Finalize whatever the engine left active.
     let finish = health.sweep_finish(super::http1::now_ms());
     #[cfg(any(test, feature = "test-faults"))]
     let injected = faults
