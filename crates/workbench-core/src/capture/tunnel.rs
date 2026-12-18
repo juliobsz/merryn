@@ -1,5 +1,6 @@
-//! Opaque HTTPS `CONNECT` pass-through on the explicit loopback listener
-//! (M3.2 tunnel increment, `docs/specs/capture.md`).
+//! `CONNECT` handling: interception by default (see [`super::intercept`]),
+//! opaque pass-through for hosts on the pass-through list, when interception
+//! is off, or when the project has no usable CA.
 //!
 //! A tunnel relays bytes between the client and the requested origin without
 //! terminating TLS: the client authenticates the origin end to end, and no
@@ -30,10 +31,10 @@ use crate::project::{
     HeaderFidelity, NewRequest, NewResponse, RevisionId, StartedExchange, TerminalOutcome,
 };
 
-use super::client::{ClientConn, PendingExchange};
+use super::client::PendingExchange;
 use super::http1::{
-    CaptureBody, ServerContext, UPSTREAM_CONNECT_TIMEOUT, elapsed_ms, fail_before_response,
-    format_http_version, is_self_target, now_ms, plain_response,
+    CaptureBody, ConnInfo, ServerContext, elapsed_ms, fail_before_response, format_http_version,
+    is_self_target, now_ms, plain_response,
 };
 
 /// Method recorded on tunnel exchanges.
@@ -51,12 +52,11 @@ const RELAY_BUFFER: usize = 16 * 1024;
 /// then owns finishing the client's connection record.
 pub(super) async fn handle_connect(
     req: Request<Incoming>,
-    conn_id: ConnectionId,
-    peer: std::net::SocketAddr,
+    conn: &Arc<ConnInfo>,
     tunneled: &AtomicBool,
     ctx: Arc<ServerContext>,
-    client: &Arc<ClientConn>,
 ) -> Response<CaptureBody> {
+    let conn_id = conn.conn_id;
     let Some(authority) = req.uri().authority().cloned() else {
         return plain_response(
             StatusCode::BAD_REQUEST,
@@ -84,13 +84,20 @@ pub(super) async fn handle_connect(
             "Refused proxy loop back to the capture listener itself.\n",
         );
     }
-    // Only an explicitly selected host is inspected; everything else passes
-    // through opaquely below.
-    if let Some(inspection) = ctx.inspection.clone()
-        && let Some(index) = inspection.find(&host, port)
-    {
-        return super::intercept::handle_inspected_connect(
-            req, conn_id, peer, tunneled, ctx, inspection, index, client,
+    // Intercept unless the host passes through (or no CA can sign leaves).
+    let bare_host = host.trim_matches(|c| c == '[' || c == ']').to_string();
+    let explicit = ctx
+        .overrides
+        .iter()
+        .position(|t| t.matches(&bare_host, port));
+    let config = ctx.engine.config();
+    let intercept = match explicit {
+        Some(_) => true,
+        None => config.settings.tls.intercept && !config.is_pass_through(&bare_host),
+    };
+    if intercept && let Ok(mitm) = ctx.engine.mitm() {
+        return super::intercept::handle_intercepted_connect(
+            req, conn, tunneled, ctx, mitm, bare_host, port, explicit,
         )
         .await;
     }
@@ -115,6 +122,7 @@ pub(super) async fn handle_connect(
             started_at_ms: now_ms(),
             body: None,
         },
+        None,
         started_instant,
     )
     .await
@@ -157,17 +165,10 @@ async fn open_tunnel(
         .await;
 
     let connect_host = host.trim_matches(|c| c == '[' || c == ']');
-    let upstream = match tokio::time::timeout(
-        UPSTREAM_CONNECT_TIMEOUT,
-        TcpStream::connect((connect_host, port)),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => {
-            let _ = stream.set_nodelay(true);
-            stream
-        }
-        Ok(Err(err)) => {
+    let dialer = std::sync::Arc::clone(&ctx.engine.config().dialer);
+    let upstream = match dialer.connect(connect_host, port).await {
+        Ok(stream) => stream,
+        Err(err) if err.kind() != std::io::ErrorKind::TimedOut => {
             fail_before_response(
                 &ctx.writer,
                 started.exchange_id,
@@ -208,9 +209,7 @@ async fn open_tunnel(
         started_instant,
     };
     let task_ctx = Arc::clone(&ctx);
-    let drain_guard = ctx.drain_guard.clone();
-    tokio::spawn(async move {
-        let _drain_guard = drain_guard;
+    ctx.spawn(async move {
         run_tunnel(on_upgrade, upstream, records, task_ctx).await;
     });
 
@@ -318,10 +317,11 @@ async fn run_tunnel(
     // Dropping the relay futures above closed both sockets.
 
     let health = ctx.writer.health();
+    let scope = ctx.writer.scope();
     // A storage failure also signals shutdown; record it as the failure it is
-    // rather than as a user Stop, even after the session began cancelling.
+    // rather than as a user Stop, even after the listener began cancelling.
     let storage_failed = health.is_failed() || matches!(end, TunnelEnd::RecordFailed);
-    if !storage_failed && health.is_cancelled() {
+    if !storage_failed && scope.is_cancelled() {
         // The drain period expired; the writer's final sweep records the stop.
         return;
     }
@@ -386,14 +386,14 @@ async fn run_tunnel(
         TunnelEnd::Stopped if opened => (
             interrupted(
                 ErrorCategory::Shutdown,
-                format!("{} (opaque tunnel): {bytes}", health.stop_cause().reason()),
+                format!("{} (opaque tunnel): {bytes}", scope.stop_cause().reason()),
             ),
             ConnectionState::Interrupted,
         ),
         TunnelEnd::Stopped => (
             interrupted(
                 ErrorCategory::Shutdown,
-                format!("{} before the tunnel opened", health.stop_cause().reason()),
+                format!("{} before the tunnel opened", scope.stop_cause().reason()),
             ),
             ConnectionState::Interrupted,
         ),

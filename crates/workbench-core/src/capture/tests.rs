@@ -1377,18 +1377,9 @@ fn stop_mid_stream_finalizes_reports_rebinds_and_starts_fresh_session() {
     let rest = read_to_end_lossy(&mut c);
     assert!(rest.len() < 1024 * 1024 - SENT, "client saw a cut-off body");
 
-    // The old session's wake ends; the exact port rebinds for a new session.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    // Already-queued wakes may still be observed; then the channel closes.
-    let closed = rt.block_on(async {
-        tokio::time::timeout(IO_TIMEOUT, async { while old_wake.changed().await {} })
-            .await
-            .is_ok()
-    });
-    assert!(closed, "old session wake never closed");
+    // The wake belongs to the engine, which keeps running for the project;
+    // the exact port rebinds for a new session.
+    drop(old_wake);
     let mut again = config.clone();
     again.bind_addr = first.bind_addr;
     let second = core.start_capture(again).unwrap();

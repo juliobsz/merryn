@@ -1,179 +1,132 @@
-//! Selected-host HTTPS inspection on the explicit loopback listener (M3.2,
-//! `docs/specs/capture.md`).
+//! TLS interception of `CONNECT` tunnels and invisible TLS clients.
 //!
-//! A `CONNECT` to a host the user explicitly selected is answered with `200`.
-//! The listener then completes TLS with the client using a leaf issued by the
-//! project CA for that host, and serves the HTTP/1.1 requests inside that TLS
-//! session through the normal capture path. Each request reaches the
-//! configured loopback origin over a fresh TLS connection that the standard
-//! upstream client authenticates against only that host's configured roots
-//! and name. A rejected origin fails that exchange with its trust category
-//! and closes the inspected connection with a clear diagnostic.
+//! A `CONNECT` to any host not on the pass-through list is answered with
+//! `200`. If the client then starts TLS, the listener completes it with a
+//! leaf issued by the project CA for the requested host (or the SNI name when
+//! the client connected to an IP literal) and serves the HTTP/1.1 requests
+//! inside through the normal capture path. Plain HTTP inside a tunnel is
+//! served the same way without TLS. Upstream connections go to the `CONNECT`
+//! authority through the engine's dialer and are validated with the engine's
+//! TLS settings (OS and extra roots, or ignore-errors mode); an explicit
+//! [`InspectionTarget`](super::InspectionTarget) instead routes a host to a
+//! local origin validated against only its own roots.
 //!
-//! The `CONNECT` row records the inspected host, the project CA generation
-//! and the client and upstream trust decision categories. Inner exchanges
-//! are attached to their own connection record whose protocol is
-//! [`INSPECTED_PROTOCOL`]. No key material, TLS secrets or SNI are recorded.
+//! An invisible listener serves clients that do not know they are proxied:
+//! a connection that starts with a TLS record is routed by its SNI name to
+//! port 443 and served the same way.
+//!
+//! The `CONNECT` row records the host, the project CA generation and the
+//! client and upstream trust decisions. Inner exchanges are attached to their
+//! own connection record whose protocol is [`INSPECTED_PROTOCOL`]. No key
+//! material or TLS secrets are recorded.
 
 use std::convert::Infallible;
+use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use http::header::HOST;
 use http::{Request, Response, StatusCode, Version};
 use hyper::body::Incoming;
 use hyper::server::conn::http1 as server_http1;
 use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio_rustls::LazyConfigAcceptor;
 
+use crate::engine::tls::Mitm;
 use crate::project::{
-    ConnectionId, ConnectionState, ErrorCategory, ExchangeId, FinishExchange, FinishMessage,
-    HeaderFidelity, NewConnection, NewRequest, TerminalOutcome,
+    ConnectionId, ConnectionState, ErrorCategory, ExchangeId, ExchangeOrigin, FinishExchange,
+    FinishMessage, HeaderFidelity, NewConnection, NewRequest, TerminalOutcome,
 };
-use crate::trust::CaIdentity;
-use crate::trust::leaf::{LeafIssuer, ring_provider};
 
-use super::client::{ClientConn, HalfCloseIo, PendingExchange};
+use super::client::{ClientConn, HalfCloseIo, PendingExchange, SharedTcp};
 use super::http1::{
-    CaptureBody, Route, ServerContext, Target, elapsed_ms, format_http_version, forward_exchange,
-    now_ms, plain_response, serve_request, text_response,
+    CaptureBody, ConnInfo, Route, ServerContext, Target, TlsRoute, UpstreamPool, elapsed_ms,
+    format_http_version, forward_exchange, now_ms, plain_response, serve_request,
 };
-use super::inspect::InspectionTarget;
 use super::tunnel::{CONNECT_METHOD, record_established, wait_for_shutdown};
-use super::upstream_tls::{UpstreamTlsConnector, UpstreamTlsError, UpstreamTrustCategory};
+use super::upstream_tls::UpstreamTlsConnector;
 
-/// Protocol recorded on the connection record of an inspected TLS session.
+/// Protocol recorded on the connection record of an intercepted TLS session.
 pub const INSPECTED_PROTOCOL: &str = "http/1.1 over tls (inspected)";
-/// Upper bound on the client-side TLS handshake.
+/// Protocol of an invisible client's TLS connection.
+pub const INVISIBLE_TLS_PROTOCOL: &str = "http/1.1 over tls (invisible)";
+/// Protocol of plain HTTP served inside a `CONNECT` tunnel.
+pub const TUNNELED_HTTP_PROTOCOL: &str = "http/1.1 (in tunnel)";
+/// Upper bound on the client-side TLS handshake (and on its first byte).
 const CLIENT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Inspection state shared by one capture session.
-pub(crate) struct Inspection {
-    hosts: Vec<InspectedHost>,
-    ca_generation: u32,
+/// Where an intercepted session's requests go.
+struct SessionTarget {
+    /// Authority recorded on inner exchanges.
+    authority: String,
+    connect_host: String,
+    connect_port: u16,
+    /// Explicit override connector, if the host has one.
+    explicit: Option<UpstreamTlsConnector>,
 }
 
-struct InspectedHost {
-    target: InspectionTarget,
-    connector: UpstreamTlsConnector,
-    server_config: Arc<rustls::ServerConfig>,
-}
-
-impl std::fmt::Debug for Inspection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Inspection")
-            .field("hosts", &self.hosts.len())
-            .field("ca_generation", &self.ca_generation)
-            .finish()
+fn session_target(ctx: &ServerContext, host: &str, port: u16, explicit: Option<usize>) -> SessionTarget {
+    match explicit.and_then(|i| ctx.overrides.get(i)) {
+        Some(target) => SessionTarget {
+            authority: target.authority(),
+            connect_host: target.upstream_addr().ip().to_string(),
+            connect_port: target.upstream_addr().port(),
+            explicit: Some(UpstreamTlsConnector::new(target.roots())),
+        },
+        None => SessionTarget {
+            authority: display_authority(host, port, 443),
+            connect_host: host.to_string(),
+            connect_port: port,
+            explicit: None,
+        },
     }
 }
 
-impl Inspection {
-    /// Issues one leaf per selected host from the project CA and prepares
-    /// the upstream connectors. The CA key is dropped when this returns.
-    pub(crate) fn prepare(
-        targets: &[InspectionTarget],
-        identity: &CaIdentity,
-        ca_private_key_der: &[u8],
-    ) -> Result<Self, String> {
-        let issuer = LeafIssuer::new(identity, ca_private_key_der).map_err(|e| e.to_string())?;
-        let mut hosts = Vec::with_capacity(targets.len());
-        for target in targets {
-            let leaf = issuer.issue(target.host()).map_err(|e| e.to_string())?;
-            let mut server_config = rustls::ServerConfig::builder_with_provider(ring_provider())
-                .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-                .map_err(|_| "the TLS provider rejected the protocol versions".to_string())?
-                .with_no_client_auth()
-                .with_single_cert(leaf.chain, leaf.key)
-                .map_err(|_| "the issued inspection certificate was rejected".to_string())?;
-            server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-            hosts.push(InspectedHost {
-                connector: UpstreamTlsConnector::new(target.roots()),
-                target: target.clone(),
-                server_config: Arc::new(server_config),
-            });
-        }
-        Ok(Self {
-            hosts,
-            ca_generation: issuer.generation(),
-        })
-    }
-
-    /// Index of the selected host a `CONNECT` to `host:port` addresses.
-    pub(crate) fn find(&self, host: &str, port: u16) -> Option<usize> {
-        self.hosts.iter().position(|h| h.target.matches(host, port))
+fn display_authority(host: &str, port: u16, default_port: u16) -> String {
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    if port == default_port {
+        host
+    } else {
+        format!("{host}:{port}")
     }
 }
 
-/// Upstream route of one inspected TLS session: the host's connector plus
-/// the trust decisions observed so far.
-pub(crate) struct InspectedRoute {
-    connector: UpstreamTlsConnector,
-    server_name: String,
-    verified: AtomicU64,
-    rejected: Mutex<Option<UpstreamTrustCategory>>,
-}
-
-impl InspectedRoute {
-    pub(super) async fn connect_tls(
-        &self,
-        tcp: TcpStream,
-    ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, UpstreamTlsError> {
-        let result = self.connector.connect(tcp, &self.server_name).await;
-        match &result {
-            Ok(_) => {
-                self.verified.fetch_add(1, Ordering::AcqRel);
-            }
-            Err(err) => {
-                if let Ok(mut slot) = self.rejected.lock() {
-                    *slot = Some(err.category);
-                }
-            }
-        }
-        result
-    }
-
-    fn summary(&self) -> String {
-        let verified = self.verified.load(Ordering::Acquire);
-        let rejected = self.rejected.lock().ok().and_then(|slot| *slot);
-        match rejected {
-            Some(category) => format!(
-                "upstream trust: {category} ({}); verified connections before rejection: {verified}",
-                category.describe()
-            ),
-            None if verified == 0 => "upstream trust: not attempted".to_string(),
-            None => format!(
-                "upstream trust: {} for {verified} connection(s)",
-                UpstreamTrustCategory::Verified
-            ),
-        }
-    }
-}
-
-/// Answers a `CONNECT` to selected host `index`: records the inspected
-/// session's metadata row, returns `200`, and serves the session in a task
-/// holding the drain guard.
+/// Answers a `CONNECT` that is intercepted: records the tunnel row, returns
+/// `200`, and serves the session in a listener task.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn handle_inspected_connect(
+pub(super) async fn handle_intercepted_connect(
     mut req: Request<Incoming>,
-    conn_id: ConnectionId,
-    peer: SocketAddr,
+    conn: &Arc<ConnInfo>,
     tunneled: &AtomicBool,
     ctx: Arc<ServerContext>,
-    inspection: Arc<Inspection>,
-    index: usize,
-    client: &Arc<ClientConn>,
+    mitm: Arc<Mitm>,
+    host: String,
+    port: u16,
+    explicit: Option<usize>,
 ) -> Response<CaptureBody> {
-    let authority = inspection.hosts[index].target.authority();
+    let authority = match explicit.and_then(|i| ctx.overrides.get(i)) {
+        Some(target) => target.authority(),
+        None => req
+            .uri()
+            .authority()
+            .map_or_else(|| format!("{host}:{port}"), |a| a.as_str().to_string()),
+    };
     let started_instant = Instant::now();
     let Some((started, pending)) = PendingExchange::begin(
         &ctx,
         NewRequest {
-            connection_id: Some(conn_id),
+            connection_id: Some(conn.conn_id),
             stream_id: None,
             method: CONNECT_METHOD.to_string(),
             authority,
@@ -184,6 +137,7 @@ pub(super) async fn handle_inspected_connect(
             started_at_ms: now_ms(),
             body: None,
         },
+        Some(ExchangeOrigin::new("proxy").with_scheme("https")),
         started_instant,
     )
     .await
@@ -202,18 +156,18 @@ pub(super) async fn handle_inspected_connect(
     let on_upgrade = hyper::upgrade::on(&mut req);
     tunneled.store(true, Ordering::Release);
     let task_ctx = Arc::clone(&ctx);
-    let drain_guard = ctx.drain_guard.clone();
     let session = Session {
-        outer_conn: conn_id,
+        outer_conn: conn.conn_id,
         exchange_id: started.exchange_id,
         started_instant,
-        peer,
-        index,
-        client: client.nested(),
+        peer: conn.peer,
+        host,
+        port,
+        explicit,
+        client: conn.client.nested(),
     };
-    tokio::spawn(async move {
-        let _drain_guard = drain_guard;
-        run_session(on_upgrade, session, inspection, task_ctx).await;
+    ctx.spawn(async move {
+        run_session(on_upgrade, session, mitm, task_ctx).await;
     });
 
     let mut resp = Response::new(CaptureBody::empty());
@@ -231,43 +185,123 @@ struct Session {
     exchange_id: ExchangeId,
     started_instant: Instant,
     peer: SocketAddr,
-    index: usize,
-    /// Request state of the TLS session served inside this connection.
+    host: String,
+    port: u16,
+    explicit: Option<usize>,
+    /// Request state of the session served inside this connection.
     client: Arc<ClientConn>,
 }
 
-/// How an inspected session ended.
+/// How an intercepted session ended.
 enum SessionEnd {
-    /// The client closed the TLS session cleanly.
+    /// The client closed the session cleanly.
     Closed,
     /// The client connection failed mid-session.
     Broken,
-    /// The capture session stopped.
+    /// The listener stopped.
     Stopped,
     /// The client connection ended before it was handed over.
     NotOpened,
-    /// The client did not complete TLS with the inspection certificate.
+    /// The client did not complete TLS with the interception certificate.
     ClientTlsFailed(String),
     /// Storage could not record the session.
     RecordFailed,
 }
 
+/// Bytes already read from a stream, replayed before the rest of it.
+pub(super) struct Prefixed<T> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: T,
+}
+
+impl<T> Prefixed<T> {
+    pub(super) fn new(prefix: Vec<u8>, inner: T) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Prefixed<T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.pos < this.prefix.len() {
+            let n = (this.prefix.len() - this.pos).min(buf.remaining());
+            buf.put_slice(&this.prefix[this.pos..this.pos + n]);
+            this.pos += n;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Prefixed<T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// TLS accepted with a leaf for the SNI name (or `fallback_host`).
+async fn accept_tls<IO>(
+    io: IO,
+    mitm: &Mitm,
+    fallback_host: &str,
+    prefer_sni: bool,
+) -> Result<(tokio_rustls::server::TlsStream<IO>, Option<String>), String>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    let start = tokio::time::timeout(
+        CLIENT_TLS_HANDSHAKE_TIMEOUT,
+        LazyConfigAcceptor::new(rustls::server::Acceptor::default(), io),
+    )
+    .await
+    .map_err(|_| "the client did not complete the TLS handshake in time".to_string())?
+    .map_err(|err| describe_client_tls_failure(&err, mitm.generation()))?;
+    let sni = start.client_hello().server_name().map(str::to_string);
+    let leaf_host = match &sni {
+        Some(name) if prefer_sni => name.clone(),
+        _ => fallback_host.to_string(),
+    };
+    let config = mitm.server_config(&leaf_host)?;
+    let tls = tokio::time::timeout(CLIENT_TLS_HANDSHAKE_TIMEOUT, start.into_stream(config))
+        .await
+        .map_err(|_| "the client did not complete the TLS handshake in time".to_string())?
+        .map_err(|err| describe_client_tls_failure(&err, mitm.generation()))?;
+    Ok((tls, sni))
+}
+
 async fn run_session(
     on_upgrade: OnUpgrade,
     session: Session,
-    inspection: Arc<Inspection>,
+    mitm: Arc<Mitm>,
     ctx: Arc<ServerContext>,
 ) {
-    let host = &inspection.hosts[session.index];
-    let route = Arc::new(InspectedRoute {
-        connector: host.connector.clone(),
-        server_name: host.target.host().to_string(),
-        verified: AtomicU64::new(0),
-        rejected: Mutex::new(None),
-    });
+    let target = session_target(&ctx, &session.host, session.port, session.explicit);
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     let mut response_revision = None;
     let mut inner_conn = None;
+    let mut route_summary = None;
+    let host_is_ip = session.host.parse::<std::net::IpAddr>().is_ok();
 
     let end = tokio::select! {
         biased;
@@ -278,41 +312,67 @@ async fn run_session(
                 None => SessionEnd::RecordFailed,
                 Some(revision_id) => {
                     response_revision = Some(revision_id);
-                    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::clone(&host.server_config));
-                    let handshake = tokio::time::timeout(
-                        CLIENT_TLS_HANDSHAKE_TIMEOUT,
-                        acceptor.accept(TokioIo::new(upgraded)),
-                    );
-                    let accepted = tokio::select! {
+                    let mut io = TokioIo::new(upgraded);
+                    let mut first = [0u8; 1];
+                    let read = tokio::select! {
                         biased;
                         () = wait_for_shutdown(&mut shutdown_rx) => Err(SessionEnd::Stopped),
-                        result = handshake => match result {
-                            Ok(Ok(tls)) => Ok(tls),
-                            Ok(Err(err)) => Err(SessionEnd::ClientTlsFailed(
-                                describe_client_tls_failure(&err, inspection.ca_generation),
-                            )),
+                        read = tokio::time::timeout(CLIENT_TLS_HANDSHAKE_TIMEOUT, io.read(&mut first)) => match read {
+                            Ok(Ok(0)) => Err(SessionEnd::Closed),
+                            Ok(Ok(_)) => Ok(first[0]),
+                            Ok(Err(_)) => Err(SessionEnd::Broken),
                             Err(_) => Err(SessionEnd::ClientTlsFailed(
-                                "the client did not complete the TLS handshake in time".to_string(),
+                                "the client sent nothing through the tunnel in time".to_string(),
                             )),
                         },
                     };
-                    match accepted {
+                    match read {
                         Err(end) => end,
-                        Ok(tls) => {
-                            match ctx
-                                .writer
-                                .begin_connection(NewConnection {
-                                    listener: ctx.listener_addr.to_string(),
-                                    peer: session.peer.to_string(),
-                                    negotiated_protocol: INSPECTED_PROTOCOL.to_string(),
-                                    started_at_ms: now_ms(),
-                                })
-                                .await
-                            {
-                                Err(_) => SessionEnd::RecordFailed,
-                                Ok(id) => {
-                                    inner_conn = Some(id);
-                                    serve_inner(tls, id, session.index, &inspection, &route, &ctx, &session.client).await
+                        Ok(byte) => {
+                            let io = Prefixed::new(vec![byte], io);
+                            if byte == 0x16 {
+                                let accepted = tokio::select! {
+                                    biased;
+                                    () = wait_for_shutdown(&mut shutdown_rx) => Err(SessionEnd::Stopped),
+                                    result = accept_tls(io, &mitm, &session.host, host_is_ip && target.explicit.is_none()) => {
+                                        result.map_err(SessionEnd::ClientTlsFailed)
+                                    }
+                                };
+                                match accepted {
+                                    Err(end) => end,
+                                    Ok((tls, sni)) => {
+                                        let server_name = match (&target.explicit, sni) {
+                                            (Some(_), _) => session.host.clone(),
+                                            (None, Some(sni)) if host_is_ip => sni,
+                                            _ => session.host.clone(),
+                                        };
+                                        let route = Arc::new(match &target.explicit {
+                                            Some(connector) => TlsRoute::explicit(connector.clone(), server_name),
+                                            None => TlsRoute::engine(server_name),
+                                        });
+                                        route_summary = Some(Arc::clone(&route));
+                                        match begin_inner(&ctx, session.peer, INSPECTED_PROTOCOL).await {
+                                            None => SessionEnd::RecordFailed,
+                                            Some(id) => {
+                                                inner_conn = Some(id);
+                                                serve_inner(tls, id, session.peer, &target, "https", Some(route), &ctx, &session.client).await
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                match begin_inner(&ctx, session.peer, TUNNELED_HTTP_PROTOCOL).await {
+                                    None => SessionEnd::RecordFailed,
+                                    Some(id) => {
+                                        inner_conn = Some(id);
+                                        let plain_target = SessionTarget {
+                                            authority: display_authority(&session.host, session.port, 80),
+                                            connect_host: session.host.clone(),
+                                            connect_port: session.port,
+                                            explicit: None,
+                                        };
+                                        serve_inner(io, id, session.peer, &plain_target, "http", None, &ctx, &session.client).await
+                                    }
                                 }
                             }
                         }
@@ -323,15 +383,18 @@ async fn run_session(
     };
 
     let health = ctx.writer.health();
+    let scope = ctx.writer.scope();
     let storage_failed = health.is_failed() || matches!(end, SessionEnd::RecordFailed);
-    if !storage_failed && health.is_cancelled() {
-        // The drain period expired; the writer's final sweep records the stop.
+    if !storage_failed && scope.is_cancelled() {
+        // The drain period expired; the listener's sweep records the stop.
         return;
     }
-    let generation = inspection.ca_generation;
+    let generation = mitm.generation();
     let label = format!(
         "inspected TLS session (leaf from project CA #{generation}); {}",
-        route.summary()
+        route_summary
+            .as_ref()
+            .map_or_else(|| "upstream trust: not attempted".to_string(), |r| r.summary())
     );
     let ended = Some(now_ms());
     let duration = Some(elapsed_ms(&session.started_instant));
@@ -381,7 +444,7 @@ async fn run_session(
             finish(
                 TerminalOutcome::Interrupted,
                 Some(ErrorCategory::Shutdown),
-                format!("{} ({label})", health.stop_cause().reason()),
+                format!("{} ({label})", scope.stop_cause().reason()),
             ),
             ConnectionState::Interrupted,
             ConnectionState::Interrupted,
@@ -417,46 +480,81 @@ async fn run_session(
         .await;
 }
 
-/// Serves HTTP/1.1 inside the client's TLS session until it closes or the
-/// capture session stops.
-async fn serve_inner(
-    tls: tokio_rustls::server::TlsStream<TokioIo<hyper::upgrade::Upgraded>>,
+async fn begin_inner(ctx: &ServerContext, peer: SocketAddr, protocol: &str) -> Option<ConnectionId> {
+    ctx.writer
+        .begin_connection(NewConnection {
+            listener: ctx.listener_addr.to_string(),
+            peer: peer.to_string(),
+            negotiated_protocol: protocol.to_string(),
+            started_at_ms: now_ms(),
+        })
+        .await
+        .ok()
+}
+
+/// Serves HTTP/1.1 inside an intercepted session until it closes or the
+/// listener stops.
+#[allow(clippy::too_many_arguments)]
+async fn serve_inner<IO>(
+    io: IO,
     inner_conn: ConnectionId,
-    index: usize,
-    inspection: &Arc<Inspection>,
-    route: &Arc<InspectedRoute>,
+    peer: SocketAddr,
+    target: &SessionTarget,
+    scheme: &'static str,
+    route: Option<Arc<TlsRoute>>,
     ctx: &Arc<ServerContext>,
     client: &Arc<ClientConn>,
-) -> SessionEnd {
-    let svc_inspection = Arc::clone(inspection);
-    let svc_route = Arc::clone(route);
+) -> SessionEnd
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let conn = Arc::new(ConnInfo {
+        conn_id: inner_conn,
+        peer,
+        client: Arc::clone(client),
+        pool: Arc::new(UpstreamPool::default()),
+    });
+    let authority = target.authority.clone();
+    let connect_host = target.connect_host.clone();
+    let connect_port = target.connect_port;
     let svc_ctx = Arc::clone(ctx);
     let svc_client = Arc::clone(client);
     let service = service_fn(move |req: Request<Incoming>| {
-        let inspection = Arc::clone(&svc_inspection);
-        let route = Arc::clone(&svc_route);
         let ctx = Arc::clone(&svc_ctx);
-        let client = Arc::clone(&svc_client);
+        let conn = Arc::clone(&conn);
+        let route = route.clone();
         let method = req.method().clone();
+        let forward_target = Target {
+            authority_display: authority.clone(),
+            connect_host: connect_host.clone(),
+            connect_port,
+            origin_path_and_query: req
+                .uri()
+                .path_and_query()
+                .map_or_else(|| "/".to_string(), |pq| pq.as_str().to_string()),
+            scheme,
+        };
         let served = serve_request(&svc_client, &method, async move {
-            handle_inner_request(
-                req,
-                inner_conn,
-                &inspection.hosts[index].target,
-                &route,
-                ctx,
-                &client,
-            )
-            .await
+            if *ctx.shutdown_rx.borrow() || ctx.writer.is_failed() {
+                return plain_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Capture listener is stopping or storage failed.\n",
+                );
+            }
+            let route = match &route {
+                Some(tls) => Route::Tls(tls),
+                None => Route::Plain,
+            };
+            forward_exchange(req, forward_target, route, ctx, &conn).await
         });
         async move { Ok::<_, Infallible>(served.await) }
     });
-    let mut conn = Box::pin(
+    let mut server = Box::pin(
         server_http1::Builder::new()
             .keep_alive(true)
             .preserve_header_case(true)
             .serve_connection(
-                TokioIo::new(HalfCloseIo::new(tls, Arc::clone(client))),
+                TokioIo::new(HalfCloseIo::new(io, Arc::clone(client))),
                 service,
             ),
     );
@@ -464,18 +562,18 @@ async fn serve_inner(
     let mut graceful = false;
     let result = loop {
         if !graceful && *shutdown_rx.borrow() {
-            conn.as_mut().graceful_shutdown();
+            server.as_mut().graceful_shutdown();
             graceful = true;
         }
         if graceful {
-            break conn.as_mut().await;
+            break server.as_mut().await;
         }
         tokio::select! {
             biased;
-            res = conn.as_mut() => break res,
+            res = server.as_mut() => break res,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
-                    conn.as_mut().graceful_shutdown();
+                    server.as_mut().graceful_shutdown();
                     graceful = true;
                 }
             }
@@ -488,64 +586,48 @@ async fn serve_inner(
     }
 }
 
-async fn handle_inner_request(
-    req: Request<Incoming>,
-    inner_conn: ConnectionId,
-    target: &InspectionTarget,
-    route: &InspectedRoute,
-    ctx: Arc<ServerContext>,
-    client: &Arc<ClientConn>,
-) -> Response<CaptureBody> {
-    if *ctx.shutdown_rx.borrow() || ctx.writer.is_failed() {
-        return plain_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Capture listener is stopping or storage failed.\n",
-        );
-    }
-    // The request must address the selected host this session was opened for.
-    let addressed = req
-        .uri()
-        .authority()
-        .map(|a| a.as_str().to_string())
-        .or_else(|| {
-            req.headers()
-                .get(HOST)
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-        });
-    let matches = addressed
-        .as_deref()
-        .and_then(|raw| raw.parse::<http::uri::Authority>().ok())
-        .is_some_and(|a| target.matches(a.host(), a.port_u16().unwrap_or(443)));
-    if !matches {
-        return text_response(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!(
-                "This inspected TLS session only serves {}.\n",
-                target.authority()
-            ),
-        );
-    }
-    let origin_path_and_query = req
-        .uri()
-        .path_and_query()
-        .map_or_else(|| "/".to_string(), |pq| pq.as_str().to_string());
-    let upstream = target.upstream_addr();
-    let forward_target = Target {
-        authority_display: target.authority(),
-        connect_host: upstream.ip().to_string(),
-        connect_port: upstream.port(),
-        origin_path_and_query,
+/// Serves a client that opened TLS directly on an invisible listener: the
+/// SNI name picks the host, the upstream is that host on port 443.
+pub(super) async fn serve_invisible_tls(stream: TcpStream, peer: SocketAddr, ctx: Arc<ServerContext>) {
+    let Ok(mitm) = ctx.engine.mitm() else {
+        // Without a CA there is nothing to present; the client sees a close.
+        return;
     };
-    forward_exchange(
-        req,
-        inner_conn,
-        forward_target,
-        Route::Tls(route),
-        ctx,
-        client,
-    )
-    .await
+    let Some(conn_id) = begin_inner(&ctx, peer, INVISIBLE_TLS_PROTOCOL).await else {
+        return;
+    };
+    let (shared, tcp) = SharedTcp::new(stream);
+    let client = ClientConn::new(tcp);
+    let started = Instant::now();
+    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let accepted = tokio::select! {
+        biased;
+        () = wait_for_shutdown(&mut shutdown_rx) => None,
+        result = accept_tls(shared, &mitm, "", true) => result.ok(),
+    };
+    let state = match accepted {
+        Some((tls, Some(sni))) if !ctx.engine.config().is_pass_through(&sni) => {
+            let target = SessionTarget {
+                authority: sni.clone(),
+                connect_host: sni.clone(),
+                connect_port: 443,
+                explicit: None,
+            };
+            let route = Arc::new(TlsRoute::engine(sni));
+            match serve_inner(tls, conn_id, peer, &target, "https", Some(route), &ctx, &client).await {
+                SessionEnd::Closed => ConnectionState::Closed,
+                SessionEnd::Stopped => ConnectionState::Interrupted,
+                _ => ConnectionState::Failed,
+            }
+        }
+        _ => ConnectionState::Failed,
+    };
+    if !ctx.writer.scope().is_cancelled() {
+        ctx.writer
+            .finish_connection(conn_id, state, Some(now_ms()))
+            .await;
+    }
+    let _ = started;
 }
 
 /// Explains a failed client handshake without recording SNI or certificate
@@ -559,7 +641,7 @@ fn describe_client_tls_failure(err: &std::io::Error, generation: u32) -> String 
         Some(rustls::Error::AlertReceived(
             alert @ (A::UnknownCA | A::BadCertificate | A::CertificateUnknown | A::AccessDenied),
         )) => format!(
-            "the client refused the inspection certificate (TLS alert {alert:?}); trust project CA generation #{generation} in the disposable test browser profile, or clear the selection"
+            "the client refused the inspection certificate (TLS alert {alert:?}); trust project CA generation #{generation} in the test browser profile, or add the host to the pass-through list"
         ),
         Some(rustls::Error::AlertReceived(alert)) => {
             format!("the client aborted the TLS handshake (TLS alert {alert:?})")
