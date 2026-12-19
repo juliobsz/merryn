@@ -73,6 +73,7 @@ pub(crate) struct ScriptsState {
     /// Bumped when the selection or the stored source changes on its own.
     pub(crate) revision: u64,
     save_task: Option<Task<()>>,
+    writer: super::LatestWriter,
 }
 
 impl ScriptsState {
@@ -111,25 +112,22 @@ impl AppState {
             .map(|s| script::validate(&s.source));
     }
 
-    /// Saves the library after a short pause (coalescing keystrokes).
+    /// Saves the library, after a short pause when `delay` (coalescing
+    /// keystrokes). The newest library always lands last.
     fn persist_scripts(&mut self, delay: bool, cx: &mut Context<Self>) {
-        let Ok(store) = self.core.tool_store() else {
-            return;
-        };
-        let doc = self.automation.scripts.store.clone();
         self.sync_automation_hook();
         let executor = cx.background_executor().clone();
         self.automation.scripts.save_task = Some(cx.spawn(async move |this, cx| {
             if delay {
                 executor.timer(SAVE_DELAY).await;
             }
-            let result = executor
-                .spawn(async move { store.put(COLLECTION, DOCUMENT, &doc) })
-                .await;
             this.update(cx, |this, cx| {
-                this.automation.scripts.error =
-                    result.err().map(|e| format!("Could not save scripts: {e}"));
-                cx.notify();
+                let Ok(store) = this.core.tool_store() else {
+                    return;
+                };
+                let doc = this.automation.scripts.store.clone();
+                let writer = this.automation.scripts.writer.clone();
+                writer.write(store, COLLECTION, DOCUMENT, &doc, cx);
             })
             .ok();
         }));

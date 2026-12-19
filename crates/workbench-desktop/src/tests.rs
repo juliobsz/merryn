@@ -24,6 +24,8 @@ use crate::state::send_to::ExchangeAction;
 use crate::state::{AppState, StartupProject};
 use crate::test_support::Fixture;
 
+mod proxy_automation;
+
 const WAIT: Duration = Duration::from_secs(30);
 
 /// Number of hand-written demo exchanges each fixture adds.

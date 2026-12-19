@@ -231,7 +231,9 @@ impl AppState {
         if self.quit_requested || self.inspect_resolving || keys.is_empty() {
             return;
         }
-        if !self.project_open() {
+        // The core, not the snapshot: auto-start runs before the snapshot
+        // of a just-opened project is refreshed.
+        if self.core.project_info().is_none() {
             self.toast(
                 ToastLevel::Error,
                 "Open a project first: captured traffic is stored in the open project.",

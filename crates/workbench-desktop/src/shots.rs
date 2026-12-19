@@ -196,7 +196,15 @@ fn prepare_page(h: &mut Harness, page: PageId) {
                 }
             });
             h.settle_until(|s| s.running_listener_count() == 1 && !s.listeners_transitioning());
+            crate::pages::automation_shots::settle(&mut h.cx);
         }
+        PageId::Scripts => crate::pages::automation_shots::stage_scripts(&h.state.clone(), &mut h.cx),
+        PageId::Workflows => crate::pages::automation_shots::stage_workflows(&h.state.clone(), &mut h.cx),
+        PageId::Plugins => {
+            crate::pages::automation_shots::stage_plugins(&h.state.clone(), &mut h.cx);
+            h.settle_until(|s| !s.automation.plugins.installed.is_empty());
+        }
+        PageId::Files => crate::pages::automation_shots::stage_files(&h.state.clone(), &mut h.cx),
         PageId::Replay => {
             let id =
                 h.cx.update(|cx| h.state.read(cx).history_row(1).map(|r| r.id));
@@ -231,6 +239,12 @@ fn run(theme: ThemePreference) {
         prepare_page(&mut h, page);
         h.show(page);
         saved.push(h.capture(&page.slug()));
+        for (name, step) in crate::pages::automation_shots::extra_states(page) {
+            let (state, shell, window) = (h.state.clone(), h.shell.clone(), h.window);
+            step(&state, &shell, window, &mut h.cx);
+            h.settle();
+            saved.push(h.capture(&format!("{}-{name}", page.slug())));
+        }
     }
     if std::env::var("SHOTS_PAGES").is_ok_and(|l| !l.trim().is_empty()) {
         for path in saved {
