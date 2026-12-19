@@ -269,17 +269,141 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             h.capture("findings-evidence");
             h.cx.update(|cx| results.update(cx, |s, cx| s.select(None, cx)));
         }
-        PageId::Replay => {
-            let id =
-                h.cx.update(|cx| h.state.read(cx).history_row(1).map(|r| r.id));
-            if let Some(id) = id {
-                h.state(|s, cx| {
-                    s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Replay), cx)
-                });
-                h.settle();
-            }
-        }
+        PageId::Replay => prepare_replay(h),
         _ => {}
+    }
+}
+
+/// Replay states: empty, a failed send, an unknown variable, the
+/// inspector, and (captured by the caller) a session with a response.
+fn prepare_replay(h: &mut Harness) {
+    use crate::state::replay::SessionNotice;
+    use crate::widgets::target_bar::TargetSpec;
+    use workbench_core::tools::env::Variable;
+
+    h.show(PageId::Replay);
+    h.capture("replay-empty");
+    // Environments the requests use.
+    h.state(|s, cx| {
+        let staging = s.env_add("Staging", cx);
+        s.env_set_active(Some(&staging), cx);
+        for (name, value, secret) in [
+            (
+                "api_token",
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJl",
+                true,
+            ),
+            ("user_id", "42", false),
+            ("base_path", "/api/v2", false),
+        ] {
+            let ix = s.environment.get(&staging).map_or(0, |e| e.variables.len());
+            s.env_add_variable(&staging, cx);
+            s.env_set_variable(
+                &staging,
+                ix,
+                Variable {
+                    name: name.into(),
+                    value: value.into(),
+                    secret,
+                },
+                cx,
+            );
+        }
+        s.env_add("Production", cx);
+        s.env_select(&staging, cx);
+    });
+    // A session sent from history: its .test host doesn't resolve.
+    let id =
+        h.cx.update(|cx| h.state.read(cx).history_row(1).map(|r| r.id));
+    if let Some(id) = id {
+        h.state(|s, cx| s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Replay), cx));
+        h.settle();
+        h.state(|s, cx| {
+            if let Some(sid) = s.replay.workspace.active.clone() {
+                s.replay_send(&sid, cx);
+            }
+        });
+        wait_real(h, |s| {
+            s.replay.active().is_some_and(|a| !a.history.is_empty())
+        });
+        h.capture("replay-error");
+    }
+    // A live local origin for a real response.
+    let origin = crate::tests::replay::Origin::start(crate::tests::replay::json_ok);
+    let target = TargetSpec {
+        tls: false,
+        host: origin.addr.ip().to_string(),
+        port: origin.addr.port().to_string(),
+        sni: String::new(),
+    };
+    h.state(|s, cx| {
+        let sid = s.replay_new_session(cx);
+        s.replay_rename(&sid, "Unknown variable", cx);
+        s.replay_set_target(&sid, target.clone(), cx);
+        s.replay_replace_request(
+            &sid,
+            "GET {{base_path}}/users/{{user_id}}/orders?since={{since}} HTTP/1.1\nHost: shop.example.test\nAuthorization: Bearer {{api_token}}\n\n".into(),
+            cx,
+        );
+        s.replay_send(&sid, cx);
+    });
+    h.settle_until(|s| {
+        s.replay
+            .active()
+            .and_then(|a| s.replay.runtime(&a.id))
+            .is_some_and(|r| matches!(r.notice, Some(SessionNotice::UnknownVariables(_))))
+    });
+    h.capture("replay-unknown-variable");
+    h.state(|s, cx| {
+        let collection = s.replay_new_collection("Checkout flow", cx);
+        let sid = s.replay_new_session(cx);
+        s.replay_rename(&sid, "Create order", cx);
+        s.replay_move_to_collection(&sid, Some(&collection), cx);
+        s.replay_set_target(&sid, target.clone(), cx);
+        s.replay_replace_request(
+            &sid,
+            "POST /api/v2/orders?coupon=SPRING%2024&ref=email HTTP/1.1\nHost: shop.example.test\nAuthorization: Bearer {{api_token}}\nContent-Type: application/json\nCookie: session=7f3a9c2e; theme=dark\nContent-Length: 0\n\n{\"user\":{\"id\":42,\"email\":\"ada@example.test\"},\"items\":[{\"sku\":\"A-100\",\"qty\":2}],\"note\":\"leave at the door\"}".into(),
+            cx,
+        );
+        s.replay_send(&sid, cx);
+    });
+    wait_real(h, |s| {
+        s.replay.active().is_some_and(|a| a.history.len() == 1)
+    });
+    h.state(|s, cx| {
+        if let Some(sid) = s.replay.workspace.active.clone() {
+            s.replay_send(&sid, cx);
+        }
+    });
+    wait_real(h, |s| {
+        s.replay.active().is_some_and(|a| a.history.len() == 2)
+    });
+    let page = h.cx.update(|cx| {
+        h.shell.read(cx).page_view(PageId::Replay).and_then(|v| {
+            v.clone()
+                .downcast::<crate::pages::replay::ReplayPage>()
+                .ok()
+        })
+    });
+    if let Some(page) = page {
+        h.cx.update(|cx| page.update(cx, |p, cx| p.toggle_inspector(cx)));
+        h.settle();
+        h.capture("replay-inspector");
+        h.cx.update(|cx| page.update(cx, |p, cx| p.toggle_inspector(cx)));
+    }
+}
+
+/// Like [`Harness::settle_until`], also waiting in real time (up to 15 s)
+/// for network work on other threads.
+fn wait_real(h: &mut Harness, done: impl Fn(&AppState) -> bool) {
+    let start = std::time::Instant::now();
+    loop {
+        h.settle_until(&done);
+        let ok = h.cx.update(|cx| done(h.state.read(cx)));
+        if ok || start.elapsed() > Duration::from_secs(15) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

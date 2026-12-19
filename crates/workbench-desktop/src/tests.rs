@@ -24,6 +24,8 @@ use crate::state::send_to::ExchangeAction;
 use crate::state::{AppState, StartupProject};
 use crate::test_support::Fixture;
 
+pub(crate) mod replay;
+
 const WAIT: Duration = Duration::from_secs(30);
 
 /// Number of hand-written demo exchanges each fixture adds.
@@ -420,28 +422,28 @@ async fn backup_writes_a_standalone_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn send_to_replay_delivers_the_exchange_to_its_page(cx: &mut TestAppContext) {
+async fn send_to_a_placeholder_page_delivers_the_exchange(cx: &mut TestAppContext) {
     let fixture = Fixture::new("send-to", 4);
     let ui = open_fixture(cx, &fixture, 4 + DEMO_ROWS).await;
     let id = ui.state.read_with(cx, |s, _| s.history_row(1).unwrap().id);
     ui.state.update(cx, |s, cx| {
-        s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Replay), cx)
+        s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Automate), cx)
     });
     let shell = ui.shell.clone();
     cx.wait_for(ui.window, WAIT, move |_, cx| {
-        shell.read(cx).active() == PageId::Replay
+        shell.read(cx).active() == PageId::Automate
     })
     .await;
     render(&ui, cx);
     let page = ui.shell.read_with(cx, |s, _| {
-        s.page_view(PageId::Replay)
+        s.page_view(PageId::Automate)
             .unwrap()
             .clone()
             .downcast::<PlaceholderPage>()
             .unwrap()
     });
     ui.state.read_with(cx, |s, _| {
-        let items = s.inbox.items(PageId::Replay);
+        let items = s.inbox.items(PageId::Automate);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].url, "https://shop.example.test/api/login");
         assert!(items[0].request.starts_with("POST /api/login HTTP/1.1\r\n"));
@@ -452,7 +454,7 @@ async fn send_to_replay_delivers_the_exchange_to_its_page(cx: &mut TestAppContex
             editor.message().unwrap().start_line,
             "POST /api/login HTTP/1.1"
         );
-        // Replay's editor is editable and opens on the raw message.
+        // Automate's editor is editable and opens on the raw message.
         assert_eq!(editor.tab(), crate::widgets::message_editor::EditorTab::Raw);
     });
 }

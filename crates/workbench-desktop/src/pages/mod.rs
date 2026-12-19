@@ -22,6 +22,7 @@
 pub mod comparer;
 pub mod dashboard;
 pub mod decoder;
+pub mod environment;
 pub mod findings;
 pub mod history;
 pub mod intercept;
@@ -32,6 +33,7 @@ pub(crate) mod passive;
 pub mod placeholder;
 pub mod projects;
 pub mod proxy;
+pub mod replay;
 pub mod reports;
 #[path = "../state/findings.rs"]
 pub(crate) mod results;
@@ -244,12 +246,7 @@ pub static PAGES: &[PageMeta] = &[
         Testing,
         Repeat,
         "Edit and resend requests, keeping a send history",
-        placeholder::build,
-        [
-            "Tabs per request with send history",
-            "Replay groups and race-condition sends",
-            "Raw byte-for-byte sending"
-        ]
+        replay::build
     ),
     page!(
         Automate,
@@ -422,11 +419,7 @@ pub static PAGES: &[PageMeta] = &[
         Workspace,
         Variable,
         "Variables for tokens, IDs and other values",
-        placeholder::build,
-        [
-            "Global and project variables",
-            "Use variables in replay and fuzzer"
-        ]
+        environment::build
     ),
     page!(
         Files,
