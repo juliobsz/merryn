@@ -52,7 +52,8 @@ impl Fixture {
     }
 
     /// Like [`Fixture::new`], with an annotation and scope rules for the
-    /// screenshots.
+    /// screenshots (macOS only, like the screenshot harness).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn decorated(name: &str, rows: u64) -> Self {
         let this = Self::new(name, rows);
         let mut core = WorkbenchCore::with_credential_store(Arc::new(MemoryCredentialStore::new()));
