@@ -459,9 +459,9 @@ impl AppState {
             self.listeners.pending.insert(key, Pending::Stopping);
         }
         cx.notify();
-        let work = cx.background_executor().spawn(async move {
-            engine.stop_listener_blocking(listener_id, StopCause::Stop)
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { engine.stop_listener_blocking(listener_id, StopCause::Stop) });
         cx.spawn(async move |this, cx| {
             let report = work.await;
             this.update(cx, |this, cx| {
@@ -610,7 +610,7 @@ impl AppState {
         }));
     }
 
-/// Issues a coalesced live history refresh when capture commits have
+    /// Issues a coalesced live history refresh when capture commits have
     /// arrived and no refresh is in flight.
     pub(crate) fn maybe_spawn_live_refresh(&mut self, cx: &mut Context<Self>) {
         if !self.live_refresh_needed {

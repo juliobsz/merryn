@@ -181,7 +181,14 @@ impl WorkflowsPage {
                 wf.revision,
                 wf.selected_entry().map(|e| e.stored.workflow.name.clone()),
                 wf.selected_entry()
-                    .map(|e| e.stored.workflow.nodes.iter().map(|n| n.id).collect::<Vec<_>>())
+                    .map(|e| {
+                        e.stored
+                            .workflow
+                            .nodes
+                            .iter()
+                            .map(|n| n.id)
+                            .collect::<Vec<_>>()
+                    })
                     .unwrap_or_default(),
             )
         };
@@ -236,9 +243,12 @@ impl WorkflowsPage {
                     group.to_string(),
                     String::new(),
                 ),
-                Some(NodeKind::SendRequest { origin }) => {
-                    (origin.clone(), "https://api.example.com", String::new(), String::new())
-                }
+                Some(NodeKind::SendRequest { origin }) => (
+                    origin.clone(),
+                    "https://api.example.com",
+                    String::new(),
+                    String::new(),
+                ),
                 Some(NodeKind::SetVariable { name, .. }) => {
                     (name.clone(), "variable", String::new(), String::new())
                 }
@@ -324,7 +334,11 @@ impl WorkflowsPage {
             }
             let color = palette_color(&kind);
             let dark = theme.is_dark();
-            let dot = if dark { color.scale(400) } else { color.scale(600) };
+            let dot = if dark {
+                color.scale(400)
+            } else {
+                color.scale(600)
+            };
             let hover = theme.list_hover;
             let fg = if has_graph {
                 theme.foreground
@@ -340,11 +354,20 @@ impl WorkflowsPage {
                     .rounded_md()
                     .text_xs()
                     .text_color(fg)
-                    .when(has_graph, |this| this.cursor_pointer().hover(|s| s.bg(hover)))
+                    .when(has_graph, |this| {
+                        this.cursor_pointer().hover(|s| s.bg(hover))
+                    })
                     .child(div().size(px(7.)).rounded_full().bg(dot))
                     .child(node_title(&kind))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.state.read(cx).automation.workflows.selected_entry().is_none() {
+                        if this
+                            .state
+                            .read(cx)
+                            .automation
+                            .workflows
+                            .selected_entry()
+                            .is_none()
+                        {
                             return;
                         }
                         let at = this.canvas.visible_center();
@@ -478,9 +501,21 @@ impl WorkflowsPage {
                                 .unwrap_or_default()
                         };
                         let text = if edge.from == id {
-                            format!("{} → {} #{}.{}", edge.output, title(edge.to), edge.to, edge.input)
+                            format!(
+                                "{} → {} #{}.{}",
+                                edge.output,
+                                title(edge.to),
+                                edge.to,
+                                edge.input
+                            )
                         } else {
-                            format!("{} #{}.{} → {}", title(edge.from), edge.from, edge.output, edge.input)
+                            format!(
+                                "{} #{}.{} → {}",
+                                title(edge.from),
+                                edge.from,
+                                edge.output,
+                                edge.input
+                            )
                         };
                         (i, text)
                     })
@@ -490,25 +525,50 @@ impl WorkflowsPage {
         let mut body = v_flex().gap_3();
         match kind.clone() {
             NodeKind::Input(ty) => {
-                let passive = entry.is_some_and(|e| e.stored.workflow.kind == WorkflowKind::Passive);
+                let passive =
+                    entry.is_some_and(|e| e.stored.workflow.kind == WorkflowKind::Passive);
                 let allowed: &[PortType] = if passive {
                     &[PortType::Request, PortType::Response]
                 } else {
-                    &[PortType::Text, PortType::Bytes, PortType::Number, PortType::Request, PortType::Response]
+                    &[
+                        PortType::Text,
+                        PortType::Bytes,
+                        PortType::Number,
+                        PortType::Request,
+                        PortType::Response,
+                    ]
                 };
                 body = body
                     .child(field_label("Value type", cx))
-                    .child(self.type_picker("input-ty", ty, allowed, |k, t| *k = NodeKind::Input(t), cx));
+                    .child(self.type_picker(
+                        "input-ty",
+                        ty,
+                        allowed,
+                        |k, t| *k = NodeKind::Input(t),
+                        cx,
+                    ));
             }
             NodeKind::Output(ty) => {
                 body = body
                     .child(field_label("Value type", cx))
-                    .child(self.type_picker("output-ty", ty, &PORT_TYPES, |k, t| *k = NodeKind::Output(t), cx));
+                    .child(self.type_picker(
+                        "output-ty",
+                        ty,
+                        &PORT_TYPES,
+                        |k, t| *k = NodeKind::Output(t),
+                        cx,
+                    ));
             }
             NodeKind::Condition(ty) => {
                 body = body
                     .child(field_label("Routed value type", cx))
-                    .child(self.type_picker("cond-ty", ty, &PORT_TYPES, |k, t| *k = NodeKind::Condition(t), cx))
+                    .child(self.type_picker(
+                        "cond-ty",
+                        ty,
+                        &PORT_TYPES,
+                        |k, t| *k = NodeKind::Condition(t),
+                        cx,
+                    ))
                     .child(inline_message(
                         MessageKind::Info,
                         "Routes `in` to `true` or `false` by the Bool on `test`.",
@@ -588,11 +648,7 @@ impl WorkflowsPage {
                         cx,
                     ))
                     .child(field_label("Source (Rhai; binds `input`)", cx))
-                    .child(
-                        div()
-                            .h(px(140.))
-                            .child(Editor::new(&self.script).h_full()),
-                    );
+                    .child(div().h(px(140.)).child(Editor::new(&self.script).h_full()));
             }
             NodeKind::SendRequest { .. } => {
                 body = body
@@ -682,8 +738,7 @@ impl WorkflowsPage {
                             .icon(Icon::new(IconName::X))
                             .tooltip("Disconnect")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state
-                                    .update(cx, |s, cx| s.remove_workflow_edge(i, cx));
+                                this.state.update(cx, |s, cx| s.remove_workflow_edge(i, cx));
                             })),
                     )
             }))
@@ -721,8 +776,9 @@ impl WorkflowsPage {
                         } else {
                             WorkflowKind::Passive
                         };
-                        this.state
-                            .update(cx, |s, cx| s.edit_workflow(false, cx, |w| w.workflow.kind = kind));
+                        this.state.update(cx, |s, cx| {
+                            s.edit_workflow(false, cx, |w| w.workflow.kind = kind)
+                        });
                     })),
             )
             .when(kind == WorkflowKind::Passive, |this| {
@@ -766,10 +822,9 @@ impl WorkflowsPage {
                 )
             })
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Select a node to edit it. Drag empty space to pan; ⌘/Ctrl+scroll zooms."),
+                div().text_xs().text_color(theme.muted_foreground).child(
+                    "Select a node to edit it. Drag empty space to pan; ⌘/Ctrl+scroll zooms.",
+                ),
             )
             .child(
                 Button::new("wf-delete")
@@ -817,7 +872,11 @@ impl WorkflowsPage {
         let running = wf.running;
         let valid = entry.errors.is_empty();
         let target = state.run_target(PageId::Workflows, None);
-        let run = wf.run.as_ref().filter(|r| r.workflow_id == entry.id).cloned();
+        let run = wf
+            .run
+            .as_ref()
+            .filter(|r| r.workflow_id == entry.id)
+            .cloned();
         let log: Vec<String> = wf.passive_log.iter().take(8).cloned().collect();
         let nodes: Vec<(NodeId, String)> = entry
             .stored

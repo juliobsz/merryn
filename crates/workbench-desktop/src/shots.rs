@@ -176,14 +176,15 @@ fn prepare_page(h: &mut Harness, page: PageId) {
                 s.set_first_listener_bind("127.0.0.1:18080");
                 let key = s.proxy.next_key();
                 s.edit_proxy_draft(cx, |d| {
-                    d.listeners.push(crate::state::proxy_settings::ListenerDraft {
-                        key,
-                        bind: "0.0.0.0:18443".into(),
-                        allow_remote: true,
-                        invisible: true,
-                        invisible_tls_port: "443".into(),
-                        auto_start: true,
-                    });
+                    d.listeners
+                        .push(crate::state::proxy_settings::ListenerDraft {
+                            key,
+                            bind: "0.0.0.0:18443".into(),
+                            allow_remote: true,
+                            invisible: true,
+                            invisible_tls_port: "443".into(),
+                            auto_start: true,
+                        });
                     d.pass_through = vec!["*.bank.example".into(), "pinned.example.com".into()];
                     d.dns = vec![("api.staging.example".into(), "10.0.4.20".into())];
                     d.upstream = crate::state::proxy_settings::UpstreamChoice::Socks5;
@@ -198,8 +199,12 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             h.settle_until(|s| s.running_listener_count() == 1 && !s.listeners_transitioning());
             crate::pages::automation_shots::settle(&mut h.cx);
         }
-        PageId::Scripts => crate::pages::automation_shots::stage_scripts(&h.state.clone(), &mut h.cx),
-        PageId::Workflows => crate::pages::automation_shots::stage_workflows(&h.state.clone(), &mut h.cx),
+        PageId::Scripts => {
+            crate::pages::automation_shots::stage_scripts(&h.state.clone(), &mut h.cx)
+        }
+        PageId::Workflows => {
+            crate::pages::automation_shots::stage_workflows(&h.state.clone(), &mut h.cx)
+        }
         PageId::Plugins => {
             crate::pages::automation_shots::stage_plugins(&h.state.clone(), &mut h.cx);
             h.settle_until(|s| !s.automation.plugins.installed.is_empty());

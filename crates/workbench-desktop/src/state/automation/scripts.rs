@@ -25,8 +25,11 @@ pub(crate) fn kind_label(kind: ScriptKind) -> &'static str {
     }
 }
 
-pub(crate) const KINDS: [ScriptKind; 3] =
-    [ScriptKind::Filter, ScriptKind::Transform, ScriptKind::Analyze];
+pub(crate) const KINDS: [ScriptKind; 3] = [
+    ScriptKind::Filter,
+    ScriptKind::Transform,
+    ScriptKind::Analyze,
+];
 
 /// Starting source of a new script.
 pub(crate) fn template(kind: ScriptKind) -> &'static str {
@@ -229,7 +232,11 @@ impl AppState {
                     result,
                 });
                 if !ok {
-                    this.toast(ToastLevel::Warning, "The script failed; see the output.", cx);
+                    this.toast(
+                        ToastLevel::Warning,
+                        "The script failed; see the output.",
+                        cx,
+                    );
                 }
                 cx.notify();
             })
@@ -240,15 +247,23 @@ impl AppState {
 }
 
 /// Runs `script` on a copy of the target.
-pub(crate) fn run_script(script: &Script, target: &Target) -> (String, Result<RunOutput, ScriptError>) {
+pub(crate) fn run_script(
+    script: &Script,
+    target: &Target,
+) -> (String, Result<RunOutput, ScriptError>) {
     let name = script.name.clone();
     let (mut request, mut response) = match target.parsed() {
         Ok(parsed) => parsed,
-        Err(e) => return (name, Err(ScriptError {
-            message: e,
-            line: 0,
-            column: 0,
-        })),
+        Err(e) => {
+            return (
+                name,
+                Err(ScriptError {
+                    message: e,
+                    line: 0,
+                    column: 0,
+                }),
+            );
+        }
     };
     // Manual runs ignore the enabled switch: it only gates automatic use.
     let mut runnable = script.clone();
@@ -285,7 +300,8 @@ pub(crate) fn run_script(script: &Script, target: &Target) -> (String, Result<Ru
                         text.push_str("\n\n");
                         text.push_str(&String::from_utf8_lossy(&resp.to_bytes()));
                     }
-                    let changed = target.request.replace("\r\n", "\n") != text.replace("\r\n", "\n");
+                    let changed =
+                        target.request.replace("\r\n", "\n") != text.replace("\r\n", "\n");
                     out.summary = if changed {
                         "Transformed: the edited message is below".into()
                     } else {

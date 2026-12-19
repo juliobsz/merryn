@@ -47,7 +47,12 @@ impl PluginsPage {
         }
     }
 
-    fn confirm_enable(&self, plugin: &InstalledPlugin, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_enable(
+        &self,
+        plugin: &InstalledPlugin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.state.clone();
         let id = plugin.manifest.id.clone();
         let name = plugin.manifest.name.clone();
@@ -73,7 +78,12 @@ impl PluginsPage {
         });
     }
 
-    fn confirm_uninstall(&self, plugin: &InstalledPlugin, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_uninstall(
+        &self,
+        plugin: &InstalledPlugin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.state.clone();
         let id = plugin.manifest.id.clone();
         let name = plugin.manifest.name.clone();
@@ -96,7 +106,13 @@ impl PluginsPage {
         });
     }
 
-    fn render_plugin(&self, index: usize, plugin: &InstalledPlugin, safe: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_plugin(
+        &self,
+        index: usize,
+        plugin: &InstalledPlugin,
+        safe: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let m = &plugin.manifest;
         let enabled = plugin.enabled;
@@ -154,7 +170,9 @@ impl PluginsPage {
                                 h_flex()
                                     .gap_2()
                                     .child(div().text_sm().font_semibold().child(m.name.clone()))
-                                    .child(Tag::secondary().xsmall().child(format!("v{}", m.version)))
+                                    .child(
+                                        Tag::secondary().xsmall().child(format!("v{}", m.version)),
+                                    )
                                     .child(Tag::color(status_color).xsmall().child(status)),
                             )
                             .child(
@@ -163,7 +181,12 @@ impl PluginsPage {
                                     .text_color(theme.muted_foreground)
                                     .child(format!("{} · by {}", m.id, m.author)),
                             )
-                            .child(div().text_xs().text_color(theme.foreground).child(m.description.clone())),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(m.description.clone()),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -201,8 +224,9 @@ impl PluginsPage {
                                     .tooltip("Update from a newer package…")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let id = id_update.clone();
-                                        this.state
-                                            .update(cx, |s, cx| s.prompt_install_plugin(Some(id), cx));
+                                        this.state.update(cx, |s, cx| {
+                                            s.prompt_install_plugin(Some(id), cx)
+                                        });
                                     })),
                             )
                             .child(
@@ -235,10 +259,18 @@ impl PluginsPage {
                 h_flex()
                     .gap_1()
                     .flex_wrap()
-                    .child(div().text_xs().text_color(theme.muted_foreground).mr_1().child("Capabilities"))
-                    .children(capability_list(&m.capabilities).into_iter().map(|c| {
-                        Tag::color(ColorName::Sky).xsmall().child(c)
-                    })),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .mr_1()
+                            .child("Capabilities"),
+                    )
+                    .children(
+                        capability_list(&m.capabilities)
+                            .into_iter()
+                            .map(|c| Tag::color(ColorName::Sky).xsmall().child(c)),
+                    ),
             )
             .when(!commands.is_empty(), |this| {
                 this.child(
@@ -247,28 +279,34 @@ impl PluginsPage {
                         .pt_2()
                         .border_t_1()
                         .border_color(theme.border)
-                        .children(commands.into_iter().enumerate().map(|(ci, (name, kind, sk))| {
-                            let id = id.clone();
-                            let action = name.clone();
-                            h_flex()
-                                .gap_2()
-                                .text_xs()
-                                .child(Icon::new(if kind == ActionKind::Command {
-                                    IconName::SquareTerminal
-                                } else {
-                                    IconName::Zap
-                                }).xsmall())
-                                .child(div().font_medium().child(name))
-                                .child(
-                                    div().text_color(cx.theme().muted_foreground).child(match kind {
-                                        ActionKind::Command => format!("command · {sk}"),
-                                        ActionKind::Hook => format!("proxy hook · {sk}"),
-                                    }),
-                                )
-                                .child(div().flex_1())
-                                .when(kind == ActionKind::Command, |this| {
-                                    this.child(
-                                        Button::new(SharedString::from(format!("plugin-cmd-{index}-{ci}")))
+                        .children(commands.into_iter().enumerate().map(
+                            |(ci, (name, kind, sk))| {
+                                let id = id.clone();
+                                let action = name.clone();
+                                h_flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .child(
+                                        Icon::new(if kind == ActionKind::Command {
+                                            IconName::SquareTerminal
+                                        } else {
+                                            IconName::Zap
+                                        })
+                                        .xsmall(),
+                                    )
+                                    .child(div().font_medium().child(name))
+                                    .child(div().text_color(cx.theme().muted_foreground).child(
+                                        match kind {
+                                            ActionKind::Command => format!("command · {sk}"),
+                                            ActionKind::Hook => format!("proxy hook · {sk}"),
+                                        },
+                                    ))
+                                    .child(div().flex_1())
+                                    .when(kind == ActionKind::Command, |this| {
+                                        this.child(
+                                            Button::new(SharedString::from(format!(
+                                                "plugin-cmd-{index}-{ci}"
+                                            )))
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Play))
@@ -279,9 +317,10 @@ impl PluginsPage {
                                                     s.run_plugin_command(&id, &action, cx)
                                                 });
                                             })),
-                                    )
-                                })
-                        })),
+                                        )
+                                    })
+                            },
+                        )),
                 )
             })
             .into_any_element()
@@ -296,15 +335,22 @@ impl PluginsPage {
         if let Some(out) = output {
             let theme = cx.theme();
             col = col.child(
-                section(out.title.clone(), Some(format!("Ran on {}", out.target).into()), cx).child(
-                    v_flex().gap_1().children(out.lines.into_iter().map(|l| {
-                        div()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(if out.failed { theme.danger } else { theme.foreground })
-                            .child(l)
-                    })),
-                ),
+                section(
+                    out.title.clone(),
+                    Some(format!("Ran on {}", out.target).into()),
+                    cx,
+                )
+                .child(v_flex().gap_1().children(out.lines.into_iter().map(|l| {
+                    div()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(if out.failed {
+                            theme.danger
+                        } else {
+                            theme.foreground
+                        })
+                        .child(l)
+                }))),
             );
         }
         if plugins.is_empty() {
@@ -333,12 +379,21 @@ impl PluginsPage {
         let mut list = v_flex().gap_2();
         for item in &items {
             let index = item.index;
-            let (status, color, action): (String, ColorName, Option<&'static str>) = match &item.installed {
-                _ if item.remote => ("Download required (not supported offline)".into(), ColorName::Gray, None),
-                None => ("Not installed".into(), ColorName::Gray, Some("Install")),
-                Some(v) if *v < item.version => (format!("Installed v{v} · update available"), ColorName::Amber, Some("Update")),
-                Some(v) => (format!("Installed v{v}"), ColorName::Emerald, None),
-            };
+            let (status, color, action): (String, ColorName, Option<&'static str>) =
+                match &item.installed {
+                    _ if item.remote => (
+                        "Download required (not supported offline)".into(),
+                        ColorName::Gray,
+                        None,
+                    ),
+                    None => ("Not installed".into(), ColorName::Gray, Some("Install")),
+                    Some(v) if *v < item.version => (
+                        format!("Installed v{v} · update available"),
+                        ColorName::Amber,
+                        Some("Update"),
+                    ),
+                    Some(v) => (format!("Installed v{v}"), ColorName::Emerald, None),
+                };
             list = list.child(
                 h_flex()
                     .gap_3()
@@ -347,9 +402,25 @@ impl PluginsPage {
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
-                    .child(Icon::new(IconName::Package).small().text_color(theme.muted_foreground))
-                    .child(div().flex_1().min_w_0().text_sm().font_medium().truncate().child(item.id.clone()))
-                    .child(Tag::secondary().xsmall().child(format!("v{}", item.version)))
+                    .child(
+                        Icon::new(IconName::Package)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_medium()
+                            .truncate()
+                            .child(item.id.clone()),
+                    )
+                    .child(
+                        Tag::secondary()
+                            .xsmall()
+                            .child(format!("v{}", item.version)),
+                    )
                     .child(Tag::color(color).xsmall().child(status))
                     .child(match action {
                         Some(label) => Button::new(("catalog-install", index))
@@ -368,7 +439,11 @@ impl PluginsPage {
             );
         }
         if items.is_empty() && error.is_none() {
-            list = list.child(inline_message(MessageKind::Info, "The catalog lists no packages.", cx));
+            list = list.child(inline_message(
+                MessageKind::Info,
+                "The catalog lists no packages.",
+                cx,
+            ));
         }
         section(
             "Local catalog",

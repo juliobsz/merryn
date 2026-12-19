@@ -96,7 +96,9 @@ impl FilesPage {
             let id = id.clone();
             alert
                 .title(format!("Delete {name}?"))
-                .description("The imported copy is removed. The original file you imported is not touched.")
+                .description(
+                    "The imported copy is removed. The original file you imported is not touched.",
+                )
                 .show_cancel(true)
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
@@ -127,25 +129,22 @@ impl FilesPage {
                     h_flex()
                         .gap_2()
                         .child(
-                            Icon::new(if builtin { IconName::Hash } else { IconName::FileText })
-                                .small()
-                                .text_color(theme.muted_foreground),
+                            Icon::new(if builtin {
+                                IconName::Hash
+                            } else {
+                                IconName::FileText
+                            })
+                            .small()
+                            .text_color(theme.muted_foreground),
                         )
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(file_name(&id)))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(
-                                            "{} lines · {}",
-                                            info.lines,
-                                            format_bytes(info.size)
-                                        )),
-                                ),
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    format!("{} lines · {}", info.lines, format_bytes(info.size)),
+                                )),
                         ),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -265,7 +264,13 @@ impl FilesPage {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(div().text_base().font_semibold().truncate().child(file_name(&id)))
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .truncate()
+                                            .child(file_name(&id)),
+                                    )
                                     .child(if builtin {
                                         Tag::secondary().xsmall().child("Built-in · read-only")
                                     } else {
@@ -274,14 +279,13 @@ impl FilesPage {
                             )
                             .when_some(info, |this, info| {
                                 this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(
+                                    div().text_xs().text_color(theme.muted_foreground).child(
+                                        format!(
                                             "{} lines · {}",
                                             info.lines,
                                             format_bytes(info.size)
-                                        )),
+                                        ),
+                                    ),
                                 )
                             }),
                     )
@@ -335,10 +339,12 @@ impl FilesPage {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(Editor::new(&self.preview).h_full().readonly(true).bordered(false)),
+                        div().flex_1().min_h_0().child(
+                            Editor::new(&self.preview)
+                                .h_full()
+                                .readonly(true)
+                                .bordered(false),
+                        ),
                     )
                     .when(p.truncated, |this| {
                         this.child(div().p_2().child(inline_message(
@@ -376,7 +382,13 @@ impl Render for FilesPage {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_list(cx))
-                    .child(div().flex_1().h_full().min_w_0().child(self.render_detail(cx))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .child(self.render_detail(cx)),
+                    ),
             )
     }
 }

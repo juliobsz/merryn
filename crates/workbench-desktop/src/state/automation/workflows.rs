@@ -318,8 +318,9 @@ impl AppState {
                 .spawn(async move { store.put(COLLECTION, &doc_id, &doc) })
                 .await;
             this.update(cx, |this, cx| {
-                this.automation.workflows.error =
-                    result.err().map(|e| format!("Could not save the workflow: {e}"));
+                this.automation.workflows.error = result
+                    .err()
+                    .map(|e| format!("Could not save the workflow: {e}"));
                 cx.notify();
             })
             .ok();
@@ -548,7 +549,11 @@ impl AppState {
         let input = if text.is_empty() {
             target.label.clone()
         } else {
-            format!("\"{}\" · {}", value_preview(&Value::Text(text), 40), target.label)
+            format!(
+                "\"{}\" · {}",
+                value_preview(&Value::Text(text), 40),
+                target.label
+            )
         };
         cx.spawn(async move |this, cx| {
             let result = work.await;

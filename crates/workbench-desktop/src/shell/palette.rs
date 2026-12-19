@@ -148,7 +148,8 @@ pub fn dynamic_groups(cx: &App) -> Vec<Group> {
             keywords: vec!["plugin".into(), id.clone().into()],
             run: Rc::new(move |_, cx| {
                 let (id, action) = (id.clone(), action.clone());
-                AppState::global(cx).update(cx, |state, cx| state.run_plugin_command(&id, &action, cx));
+                AppState::global(cx)
+                    .update(cx, |state, cx| state.run_plugin_command(&id, &action, cx));
             }),
         })
         .collect();

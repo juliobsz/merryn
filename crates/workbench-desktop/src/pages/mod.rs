@@ -30,8 +30,8 @@ pub mod projects;
 pub mod proxy;
 pub mod scope;
 pub mod scripts;
-pub mod workflows;
 pub mod settings;
+pub mod workflows;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{AnyView, App, Window};

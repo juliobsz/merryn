@@ -139,10 +139,34 @@ pub(crate) fn stage_files(state: &Entity<AppState>, cx: &mut HeadlessAppContext)
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("api-endpoints.txt");
     let words: Vec<String> = [
-        "admin", "api", "api/v1", "api/v2", "auth", "backup", "config", "console", "debug",
-        "graphql", "health", "internal", "login", "logout", "metrics", "oauth", "private",
-        "register", "reset-password", "search", "server-status", "swagger.json", "upload",
-        "users", "v1/users", "wp-admin", ".env", ".git/config",
+        "admin",
+        "api",
+        "api/v1",
+        "api/v2",
+        "auth",
+        "backup",
+        "config",
+        "console",
+        "debug",
+        "graphql",
+        "health",
+        "internal",
+        "login",
+        "logout",
+        "metrics",
+        "oauth",
+        "private",
+        "register",
+        "reset-password",
+        "search",
+        "server-status",
+        "swagger.json",
+        "upload",
+        "users",
+        "v1/users",
+        "wp-admin",
+        ".env",
+        ".git/config",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -197,7 +221,8 @@ pub(crate) fn extra_states(page: PageId) -> Vec<(&'static str, Step)> {
         })],
         PageId::Plugins => vec![("catalog", |_, shell, _, cx| {
             let view = cx.update(|cx| shell.read(cx).page_view(PageId::Plugins).cloned());
-            if let Some(view) = view.and_then(|v| v.downcast::<super::plugins::PluginsPage>().ok()) {
+            if let Some(view) = view.and_then(|v| v.downcast::<super::plugins::PluginsPage>().ok())
+            {
                 cx.update(|cx| {
                     view.update(cx, |page, cx| {
                         page.tab = super::plugins::PluginsTab::Catalog;

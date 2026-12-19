@@ -171,10 +171,7 @@ impl CanvasState {
 }
 
 /// Edge geometry in canvas coordinates: (from, to, type).
-fn edge_segments(
-    graph: &Workflow,
-    view: &CanvasState,
-) -> Vec<(Point<f32>, Point<f32>, PortType)> {
+fn edge_segments(graph: &Workflow, view: &CanvasState) -> Vec<(Point<f32>, Point<f32>, PortType)> {
     let mut out = Vec::new();
     for edge in &graph.edges {
         let (Some(from), Some(to)) = (
@@ -236,7 +233,10 @@ impl WorkflowsPage {
             .collect();
         let pending = match view.drag {
             Some(Drag::Connect {
-                from, port, ty, cursor,
+                from,
+                port,
+                ty,
+                cursor,
             }) => graph.nodes.iter().find(|n| n.id == from).and_then(|node| {
                 let index = node.kind.outputs().keys().position(|k| *k == port)?;
                 let p = view.node_position(node);
@@ -280,7 +280,8 @@ impl WorkflowsPage {
                         y += step;
                     }
                 }
-                let at = |p: Point<f32>| point(bounds.origin.x + px(p.x), bounds.origin.y + px(p.y));
+                let at =
+                    |p: Point<f32>| point(bounds.origin.x + px(p.x), bounds.origin.y + px(p.y));
                 for (a, b, color) in &edges {
                     if let Some(path) = bezier(at(*a), at(*b), px(2.)) {
                         window.paint_path(path, *color);
@@ -399,7 +400,12 @@ impl WorkflowsPage {
         let wf = &state.automation.workflows;
         let entry = wf.selected_entry();
         let errors: Vec<String> = entry
-            .map(|e| e.node_errors(node.id).into_iter().map(String::from).collect())
+            .map(|e| {
+                e.node_errors(node.id)
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            })
             .unwrap_or_default();
         let result = wf
             .run
@@ -464,12 +470,18 @@ impl WorkflowsPage {
                         div()
                             .text_size(text(11.))
                             .text_color(theme.muted_foreground)
-                            .child(format!("{port} · {}", crate::state::automation::workflows::port_label(ty))),
+                            .child(format!(
+                                "{port} · {}",
+                                crate::state::automation::workflows::port_label(ty)
+                            )),
                     )
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                            if let Some(Drag::Connect { from, port: out, .. }) = this.canvas.drag {
+                            if let Some(Drag::Connect {
+                                from, port: out, ..
+                            }) = this.canvas.drag
+                            {
                                 this.canvas.drag = None;
                                 this.state.update(cx, |s, cx| {
                                     s.connect_workflow_ports(from, out, id, port, cx)
@@ -490,14 +502,12 @@ impl WorkflowsPage {
                         div()
                             .text_size(text(11.))
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} · {port}", crate::state::automation::workflows::port_label(ty))),
+                            .child(format!(
+                                "{} · {port}",
+                                crate::state::automation::workflows::port_label(ty)
+                            )),
                     )
-                    .child(
-                        div()
-                            .size(s(12.))
-                            .rounded_full()
-                            .bg(shade(port_color(ty))),
-                    )
+                    .child(div().size(s(12.)).rounded_full().bg(shade(port_color(ty))))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
