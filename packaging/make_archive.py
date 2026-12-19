@@ -34,7 +34,7 @@ def entries(root):
 
 def is_executable(path, rel):
     # Windows has no executable bit; the package binaries are named explicitly.
-    names = ("workbench-desktop", "workbench-desktop.exe")
+    names = ("merryn", "merryn.exe")
     return os.path.basename(rel) in names or bool(os.stat(path).st_mode & stat.S_IXUSR)
 
 

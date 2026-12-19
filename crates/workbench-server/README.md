@@ -46,7 +46,7 @@ Page limits default to 50 and accept 1–100. Pass each non-null `next_before` a
 ## MCP and permissions
 
 ```sh
-workbench-server mcp --project ./local.db --policy ./policy.json
+merryn-server mcp --project ./local.db --policy ./policy.json
 ```
 
 Stdio uses one JSON-RPC 2.0 message per line, up to 1 MiB. It opens no sockets for incoming clients and exits on EOF. HTTP mode accepts the same requests at `POST /mcp`, with normal bearer authentication. Both transports are stateless and support `initialize`, `ping`, `tools/list` and `tools/call`. Notifications produce no JSON reply (HTTP 202). There is no SSE stream.

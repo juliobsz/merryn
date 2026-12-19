@@ -16,9 +16,9 @@ captures, live credentials or a personal browser profile.
 
 | Platform | Archive | Layout after unpacking |
 | --- | --- | --- |
-| Windows x86_64 (`x86_64-pc-windows-msvc`) | `.zip` | `workbench-desktop-<version>-<commit>-<target>/workbench-desktop.exe` |
-| macOS (`aarch64-apple-darwin` on the hosted runner) | `.zip` with an app bundle | `…/Workbench Internal Test.app/Contents/{Info.plist,MacOS/workbench-desktop}` |
-| Linux x86_64 (`x86_64-unknown-linux-gnu`) | `.tar.gz` | `…/bin/workbench-desktop` |
+| Windows x86_64 (`x86_64-pc-windows-msvc`) | `.zip` | `merryn-<version>-<commit>-<target>/merryn.exe` |
+| macOS (`aarch64-apple-darwin` on the hosted runner) | `.zip` with an app bundle | `…/Merryn.app/Contents/{Info.plist,MacOS/merryn}` |
+| Linux x86_64 (`x86_64-unknown-linux-gnu`) | `.tar.gz` | `…/bin/merryn` |
 
 Every package also contains:
 - `BUILD-INFO.txt`: the commit, target, toolchain, project data format version and binary size.

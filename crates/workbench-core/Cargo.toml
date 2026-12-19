@@ -3,7 +3,7 @@ name = "workbench-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Headless core library for the HTTP inspection workbench."
+description = "Headless core library for Merryn, the HTTP inspection workbench."
 
 [features]
 # Deterministic storage fault injection for capture tests (`capture::faults`).
