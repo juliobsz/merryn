@@ -306,7 +306,7 @@ fn config(family: &Family, base: &Rc<ThemeConfig>, accent: Option<&str>) -> Rc<T
     }
     value["colors"] = Value::Object(colors);
     value["name"] = json!(format!(
-        "Workbench {} {}{}",
+        "Merryn {} {}{}",
         family.label,
         if dark { "Dark" } else { "Light" },
         accent.map(|a| format!(" {a}")).unwrap_or_default()

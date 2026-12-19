@@ -3,7 +3,7 @@ name = "workbench-desktop"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Native GPUI desktop shell for the HTTP inspection workbench."
+description = "Native GPUI desktop app for Merryn, the HTTP inspection workbench."
 
 # The screenshot harness (`src/shots.rs`) is always compiled into macOS
 # test builds and ignored by default; this feature only keeps the roadmap's
@@ -12,7 +12,7 @@ description = "Native GPUI desktop shell for the HTTP inspection workbench."
 screenshots = []
 
 [[bin]]
-name = "workbench-desktop"
+name = "merryn"
 path = "src/main.rs"
 
 [dependencies]

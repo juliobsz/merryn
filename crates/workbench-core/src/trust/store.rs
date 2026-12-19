@@ -639,7 +639,7 @@ mod platform {
                 .ensure_unlocked()
                 .await
                 .map_err(|e| map_ss_error(e, &reference, "store"))?;
-            let label = format!("HTTP Inspection Workbench Local CA ({reference})");
+            let label = format!("Merryn Local CA ({reference})");
             collection
                 .create_item(
                     &label,

@@ -162,16 +162,10 @@ pub fn generate_local_ca(
     let not_before_ms = system_time_ms(not_before_sys);
     let not_after_ms = system_time_ms(not_after_sys);
 
-    let subject_cn = format!(
-        "HTTP Inspection Workbench Local CA ({} #{generation})",
-        project_id.short()
-    );
+    let subject_cn = format!("Merryn Local CA ({} #{generation})", project_id.short());
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, subject_cn.clone());
-    dn.push(
-        DnType::OrganizationName,
-        "HTTP Inspection Workbench (Local Only)",
-    );
+    dn.push(DnType::OrganizationName, "Merryn (Local Only)");
 
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));

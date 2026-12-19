@@ -18,7 +18,7 @@ impl Drop for Server {
 }
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_workbench-server"))
+    Command::new(env!("CARGO_BIN_EXE_merryn-server"))
 }
 
 fn request(addr: &str, token: &str, method: &str, path: &str, payload: Value) -> (u16, Value) {
