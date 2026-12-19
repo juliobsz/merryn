@@ -24,6 +24,8 @@ use crate::state::send_to::ExchangeAction;
 use crate::state::{AppState, StartupProject};
 use crate::test_support::Fixture;
 
+pub(crate) mod assistant;
+mod e2e;
 mod proxy_automation;
 pub(crate) mod replay;
 
