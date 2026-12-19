@@ -59,6 +59,14 @@ impl AppState {
         self.persist_match_rules(cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn update_match_rule(&mut self, index: usize, rule: Rule, cx: &mut Context<Self>) {
+        if let Some(slot) = self.match_replace.set.rules.get_mut(index) {
+            *slot = rule;
+            self.persist_match_rules(cx);
+        }
+    }
+
     pub(crate) fn delete_match_rule(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.match_replace.set.rules.len() {
             self.match_replace.set.rules.remove(index);

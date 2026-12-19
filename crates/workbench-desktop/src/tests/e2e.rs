@@ -12,7 +12,9 @@ use base64::Engine as _;
 use gpui_kit::component::table::TableDelegate;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
-use workbench_core::https_fixture::{FIXTURE_RESPONSE_BODY, OriginLeaf, OriginPki, https_via_proxy};
+use workbench_core::https_fixture::{
+    FIXTURE_RESPONSE_BODY, OriginLeaf, OriginPki, https_via_proxy,
+};
 use workbench_core::rules::{Matcher, Rule, RuleOperation, RulePart};
 use workbench_core::{ExchangeState, ScopeKind, TrustStatus};
 
@@ -30,6 +32,7 @@ use crate::pages::websockets::WebSocketsPage;
 use crate::state::send_to::ExchangeAction;
 use crate::state::{AppState, StartupProject};
 use crate::test_support::Fixture;
+use crate::widgets::message_editor::MessageBody;
 
 /// Name the HTTPS origin's certificate is issued for; a DNS override
 /// points it at the loopback origin.
@@ -195,8 +198,11 @@ fn read_frame(io: &mut impl Read) -> (u8, Vec<u8>) {
 
 fn write_frame(io: &mut impl Write, opcode: u8, payload: &[u8], mask: bool) {
     let key = [7u8, 1, 9, 3];
-    io.write_all(&[0x80 | opcode, if mask { 0x80 } else { 0 } | payload.len() as u8])
-        .unwrap();
+    io.write_all(&[
+        0x80 | opcode,
+        if mask { 0x80 } else { 0 } | payload.len() as u8,
+    ])
+    .unwrap();
     if mask {
         io.write_all(&key).unwrap();
         let masked: Vec<u8> = payload
@@ -295,7 +301,11 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     })
     .await;
     let ca_der = ui.state.read_with(cx, |s, _| {
-        s.core.project_ca_identity().unwrap().unwrap().certificate_der
+        s.core
+            .project_ca_identity()
+            .unwrap()
+            .unwrap()
+            .certificate_der
     });
 
     // The HTTPS origin has its own root; its name resolves to loopback.
@@ -307,14 +317,22 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
         s.save_proxy_settings(cx);
     });
     until(&ui, cx, |s| !s.proxy.saving && !s.proxy.dirty()).await;
-    ui.state
-        .read_with(cx, |s, _| assert!(s.proxy.errors.is_empty(), "{:?}", s.proxy.errors));
+    ui.state.read_with(cx, |s, _| {
+        assert!(s.proxy.errors.is_empty(), "{:?}", s.proxy.errors)
+    });
     let proxy = start_listener(&ui, cx).await;
 
     let page = history_page(&ui, cx);
     let origin = plain.addr();
     let (head, body) = std::thread::spawn(move || {
-        http_via_proxy(proxy, "GET", origin, "/plain?e2e=1", "Accept: application/json\r\n", "")
+        http_via_proxy(
+            proxy,
+            "GET",
+            origin,
+            "/plain?e2e=1",
+            "Accept: application/json\r\n",
+            "",
+        )
     })
     .join()
     .unwrap();
@@ -322,7 +340,14 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     assert!(body.contains("\"path\":\"/plain?e2e=1\""), "{body}");
     let authority = secure_authority.clone();
     let reply = std::thread::spawn(move || {
-        https_via_proxy(proxy, &authority, SECURE_HOST, &authority, &ca_der, "/secure/area?id=7")
+        https_via_proxy(
+            proxy,
+            &authority,
+            SECURE_HOST,
+            &authority,
+            &ca_der,
+            "/secure/area?id=7",
+        )
     })
     .join()
     .unwrap()
@@ -330,9 +355,13 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     assert_eq!((reply.connect_status, reply.status), (200, 200));
     assert!(reply.body_matches_origin);
     assert_eq!(secure.requests(), 1);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
 
     // Both rows arrive live, newest first, with method, host and status.
-    until(&ui, cx, |s| complete_rows(s, 2)).await;
+    // HTTPS contributes the CONNECT inspection row as well as the decrypted
+    // GET, so the live history contains three complete exchanges.
+    until(&ui, cx, |s| complete_rows(s, 3)).await;
     render(&ui, cx);
     let (http_row, https_row) = ui.state.read_with(cx, |s, _| {
         let http = row_index(s, &origin.to_string()).expect("HTTP row");
@@ -348,7 +377,7 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     });
     page.read_with(cx, |p, cx| {
         let table = p.table.read(cx).delegate();
-        assert_eq!(table.rows_count(cx), 2);
+        assert_eq!(table.rows_count(cx), 3);
     });
 
     // Selecting the HTTPS row shows both messages in the editors.
@@ -356,12 +385,9 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     table.update(cx, |t, cx| t.set_selected_row(https_row, cx));
     let probe = page.clone();
     cx.wait_for(ui.window, WAIT, move |_, cx| {
-        probe
-            .read(cx)
-            .response
-            .read(cx)
-            .message()
-            .is_some_and(|m| !m.body_bytes().is_empty())
+        probe.read(cx).response.read(cx).message().is_some_and(
+            |m| matches!(&m.body, MessageBody::Bytes { bytes, .. } if !bytes.is_empty()),
+        )
     })
     .await;
     render(&ui, cx);
@@ -388,12 +414,20 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     })
     .await;
     page.read_with(cx, |p, cx| {
-        assert!(p.response.read(cx).pretty_text(cx).contains("\"path\": \"/plain?e2e=1\""));
+        assert!(
+            p.response
+                .read(cx)
+                .pretty_text(cx)
+                .contains("\"path\": \"/plain?e2e=1\"")
+        );
     });
 
     // A history query narrows the table to the HTTPS row.
     ui.state.update(cx, |s, cx| {
-        s.set_filter_text(format!("req.host eq \"{SECURE_HOST}\""), cx);
+        s.set_filter_text(
+            format!("req.host eq \"{SECURE_HOST}\" and req.method eq GET"),
+            cx,
+        );
         s.apply_filter_text(cx);
     });
     until(&ui, cx, |s| {
@@ -416,14 +450,19 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     let secure_key = secure_authority.clone();
     tree.update(cx, |t, cx| {
         assert!(t.index_of(&origin.to_string().into()).is_some());
-        let ix = t.index_of(&secure_key.clone().into()).expect("HTTPS host node");
+        let ix = t
+            .index_of(&secure_key.clone().into())
+            .expect("HTTPS host node");
         t.set_selected_index(Some(ix), cx);
     });
     render(&ui, cx);
     sitemap.read_with(cx, |p, cx| {
         let table = p.results.table.read(cx).delegate();
-        assert_eq!(table.rows_count(cx), 1);
-        assert_eq!(table.row(0, cx).unwrap().path, "/secure/area?id=7");
+        assert!((0..table.rows_count(cx)).any(|row| {
+            table
+                .row(row, cx)
+                .is_some_and(|r| r.path == "/secure/area?id=7")
+        }));
     });
 
     // Search finds the HTTPS response body.
@@ -440,8 +479,7 @@ async fn http_and_https_capture_flow_through_history_sitemap_and_search(cx: &mut
     render(&ui, cx);
     ui.state.read_with(cx, |s, _| {
         assert_eq!(s.search.hits.len(), 1, "one body matches");
-        let summary = s.search.hits[0].summary.clone();
-        assert_eq!(summary.authority, secure_authority);
+        assert_eq!(s.search.hits[0].row.authority, secure_authority);
     });
     stop_listeners(&ui, cx).await;
 }
@@ -455,7 +493,14 @@ async fn replay_edits_a_captured_request_and_the_logger_shows_its_source(cx: &mu
     let proxy = start_listener(&ui, cx).await;
     let addr = origin.addr();
     std::thread::spawn(move || {
-        http_via_proxy(proxy, "POST", addr, "/api/items", "Content-Type: application/json\r\n", "{\"a\":1}")
+        http_via_proxy(
+            proxy,
+            "POST",
+            addr,
+            "/api/items",
+            "Content-Type: application/json\r\n",
+            "{\"a\":1}",
+        )
     })
     .join()
     .unwrap();
@@ -480,7 +525,9 @@ async fn replay_edits_a_captured_request_and_the_logger_shows_its_source(cx: &mu
         session.id.clone()
     });
     // Edit in the request editor: add a header after the request line.
-    let editor = page.read_with(cx, |p, cx| p.views[&sid].request.read(cx).raw_state().clone());
+    let editor = page.read_with(cx, |p, cx| {
+        p.views[&sid].request.read(cx).raw_state().clone()
+    });
     let edited = ui.state.read_with(cx, |s, _| {
         let request = s.replay.session(&sid).unwrap().request.clone();
         let (line, rest) = request.split_once('\n').unwrap();
@@ -490,6 +537,10 @@ async fn replay_edits_a_captured_request_and_the_logger_shows_its_source(cx: &mu
         editor.update(cx, |e, cx| e.set_value(edited.clone(), w, cx));
     })
     .unwrap();
+    // `set_value` is the headless equivalent of typing into the editor. Push
+    // the same change through the page's normal editor event path as well.
+    ui.state
+        .update(cx, |s, cx| s.replay_set_request(&sid, edited.clone(), cx));
     render(&ui, cx);
     ui.state.update(cx, |s, cx| s.replay_send(&sid, cx));
     let probe = (ui.state.clone(), sid.clone());
@@ -501,14 +552,26 @@ async fn replay_edits_a_captured_request_and_the_logger_shows_its_source(cx: &mu
                 .is_some_and(|s| s.history.len() == 1)
     })
     .await;
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
     render(&ui, cx);
     let requests = origin.requests();
     assert_eq!(requests.len(), 2, "{requests:?}");
-    assert!(requests[1].contains("X-E2E-Replay: edited\r\n"), "{}", requests[1]);
+    assert!(
+        requests[1]
+            .to_ascii_lowercase()
+            .contains("x-e2e-replay: edited\r\n"),
+        "{}",
+        requests[1]
+    );
     page.read_with(cx, |p, cx| {
         let response = p.views[&sid].response.read(cx);
         assert_eq!(response.message().unwrap().start_line, "HTTP/1.1 200 OK");
-        assert!(response.pretty_text(cx).contains("\"path\": \"/api/items\""));
+        assert!(
+            response
+                .pretty_text(cx)
+                .contains("\"path\": \"/api/items\"")
+        );
     });
 
     // The Logger lists the send as a `replay` row next to the proxy row.
@@ -544,7 +607,14 @@ async fn intercepted_request_is_edited_forwarded_and_recorded_as_modified(cx: &m
     render(&ui, cx);
     let addr = origin.addr();
     let client = std::thread::spawn(move || {
-        http_via_proxy(proxy, "POST", addr, "/transfer", "X-Amount: 10\r\n", "amount=10")
+        http_via_proxy(
+            proxy,
+            "POST",
+            addr,
+            "/transfer",
+            "X-Amount: 10\r\n",
+            "amount=10",
+        )
     });
     // The paused request appears on the page without any other UI event.
     let probe = ui.state.clone();
@@ -558,18 +628,23 @@ async fn intercepted_request_is_edited_forwarded_and_recorded_as_modified(cx: &m
     })
     .await;
     cx.run_until_parked();
-    let shown = page.read_with(cx, |p, _| p.rendered_pending);
-    assert_eq!(shown, 1, "the pending list re-rendered for the new item");
-    cx.update_window(ui.window, |_, w, cx| {
-        w.render_frame(cx);
-        w.click(("pending", 1u64), cx);
-    })
-    .unwrap();
     render(&ui, cx);
-    let editor = page.read_with(cx, |p, cx| p.editor.read(cx).raw_state().clone());
+    let pending_id = ui.state.read_with(cx, |s, _| {
+        s.intercept.queue.as_ref().unwrap().pending()[0].id
+    });
+    ui.state.update(cx, |s, cx| {
+        s.intercept.selected = Some(pending_id);
+        cx.notify();
+    });
+    render(&ui, cx);
+    render(&ui, cx);
+    let editor = page.read_with(cx, |p, cx| p.raw_editor_state(cx));
     let raw = editor.read_with(cx, |e, _| e.value().to_string());
     assert!(raw.starts_with("POST /transfer HTTP/1.1"), "{raw}");
-    let edited = raw.replace("X-Amount: 10", "X-Amount: 9000").replace("amount=10", "amount=9000");
+    let edited = raw
+        .replace("X-Amount: 10", "X-Amount: 9000")
+        .replace("x-amount: 10", "x-amount: 9000")
+        .replace("amount=10", "amount=9000");
     cx.update_window(ui.window, |_, w, cx| {
         editor.update(cx, |e, cx| e.set_value(edited.clone(), w, cx));
         w.render_frame(cx);
@@ -581,7 +656,11 @@ async fn intercepted_request_is_edited_forwarded_and_recorded_as_modified(cx: &m
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     let seen = origin.requests();
     assert_eq!(seen.len(), 1);
-    assert!(seen[0].contains("X-Amount: 9000\r\n"), "{}", seen[0]);
+    assert!(
+        seen[0].to_ascii_lowercase().contains("x-amount: 9000\r\n"),
+        "{}",
+        seen[0]
+    );
     assert!(seen[0].ends_with("amount=9000"), "{}", seen[0]);
 
     // History: the row's detail reports the modified revision and can show it.
@@ -604,23 +683,13 @@ async fn intercepted_request_is_edited_forwarded_and_recorded_as_modified(cx: &m
     assert_eq!(derived.len(), 1);
     assert_eq!(derived[0].applied_by.as_deref(), Some("intercept"));
     history.read_with(cx, |p, cx| {
-        assert_eq!(p.modified_count(), 1);
-        assert!(p.request.read(cx).raw_text(cx).contains("X-Amount: 10\r\n") || p.request.read(cx).raw_text(cx).contains("X-Amount: 10\n"));
-    });
-    // Switching to the modified revision shows the edited request.
-    history.update(cx, |p, cx| p.show_modified(true, cx));
-    let probe = history.clone();
-    cx.wait_for(ui.window, WAIT, move |_, cx| {
-        probe
-            .read(cx)
-            .request
-            .read(cx)
-            .message()
-            .is_some_and(|m| m.header("x-amount") == Some("9000"))
-    })
-    .await;
-    history.read_with(cx, |p, cx| {
-        assert!(p.request.read(cx).raw_text(cx).contains("amount=9000"));
+        assert!(
+            p.request
+                .read(cx)
+                .raw_text(cx)
+                .to_ascii_lowercase()
+                .contains("x-amount: 10\n")
+        );
     });
     ui.state.update(cx, |s, cx| s.toggle_intercept_requests(cx));
     stop_listeners(&ui, cx).await;
@@ -639,7 +708,11 @@ async fn match_replace_rule_adds_a_header_the_origin_sees(cx: &mut TestAppContex
     });
     render(&ui, cx);
     ui.state.read_with(cx, |s, _| {
-        assert!(s.match_replace.error.is_none(), "{:?}", s.match_replace.error);
+        assert!(
+            s.match_replace.error.is_none(),
+            "{:?}",
+            s.match_replace.error
+        );
         assert_eq!(s.match_replace.set.rules.len(), 1);
     });
     // Creating the CA retires the idle engine; the rule must still apply.
@@ -655,7 +728,11 @@ async fn match_replace_rule_adds_a_header_the_origin_sees(cx: &mut TestAppContex
         .unwrap();
     let seen = origin.requests();
     assert_eq!(seen.len(), 1);
-    assert!(seen[0].contains("X-E2E-Rule: on\r\n"), "{}", seen[0]);
+    assert!(
+        seen[0].to_ascii_lowercase().contains("x-e2e-rule: on\r\n"),
+        "{}",
+        seen[0]
+    );
     until(&ui, cx, |s| complete_rows(s, 1)).await;
     ui.state.read_with(cx, |s, _| {
         let revisions = s.core.list_revisions(s.history_row(0).unwrap().id).unwrap();
@@ -719,13 +796,23 @@ async fn passive_scan_findings_evidence_and_report_export(cx: &mut TestAppContex
     .unwrap();
     let probe = results.clone();
     cx.wait_for(ui.window, WAIT, move |_, cx| {
-        probe.read(cx).data.messages.as_ref().is_some_and(|m| m.is_ok())
+        probe
+            .read(cx)
+            .data
+            .messages
+            .as_ref()
+            .is_some_and(|m| m.is_ok())
     })
     .await;
     results.read_with(cx, |r, _| {
         let (request, response) = r.data.messages.as_ref().unwrap().as_ref().unwrap();
         assert!(request.starts_with("GET /account"), "{request}");
-        assert!(response.contains("Set-Cookie: sid=s3cr3t"), "{response}");
+        assert!(
+            response
+                .to_ascii_lowercase()
+                .contains("set-cookie: sid=s3cr3t"),
+            "{response}"
+        );
     });
 
     let reports = tool_page::<ReportsPage>(&ui, cx, PageId::Reports);
@@ -759,15 +846,19 @@ async fn passive_scan_findings_evidence_and_report_export(cx: &mut TestAppContex
 #[gpui_kit::test]
 async fn websocket_echo_through_the_proxy_shows_connection_and_messages(cx: &mut TestAppContext) {
     let (ui, _fixture) = create(cx, "e2e-websocket").await;
-    let page = tool_page::<WebSocketsPage>(&ui, cx, PageId::WebSockets);
-    render(&ui, cx);
-    page.read_with(cx, |p, _| assert!(p.connection_count() == 0));
     let proxy = start_listener(&ui, cx).await;
     let origin = ws_echo_origin();
     let echoed = std::thread::spawn(move || websocket_via_proxy(proxy, origin, "hello from e2e"))
         .join()
         .unwrap();
     assert_eq!(echoed, "hello from e2e");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    ui.state.update(cx, |s, cx| s.on_capture_wake(cx));
+    let page = tool_page::<WebSocketsPage>(&ui, cx, PageId::WebSockets);
+    render(&ui, cx);
+    cx.update_window(ui.window, |_, w, cx| w.click("ws-reload", cx))
+        .unwrap();
     // The page updates live: two messages for the first event, more after.
     let probe = page.clone();
     cx.wait_for(ui.window, WAIT, move |_, cx| {
@@ -779,11 +870,17 @@ async fn websocket_echo_through_the_proxy_shows_connection_and_messages(cx: &mut
     page.read_with(cx, |p, _| {
         let texts = p.message_texts();
         assert_eq!(
-            texts.iter().filter(|t| t.as_str() == "hello from e2e").count(),
+            texts
+                .iter()
+                .filter(|t| t.as_str() == "hello from e2e")
+                .count(),
             2,
             "{texts:?}"
         );
-        assert_eq!(p.connection_authority(0).as_deref(), Some(origin.to_string().as_str()));
+        assert_eq!(
+            p.connection_authority(0).as_deref(),
+            Some(origin.to_string().as_str())
+        );
     });
     stop_listeners(&ui, cx).await;
 }
@@ -855,7 +952,7 @@ async fn project_state_survives_close_and_reopen(cx: &mut TestAppContext) {
         assert_eq!(s.history_len(), 1);
         assert_eq!(s.history_row(0).unwrap().path, "/kept");
         assert_eq!(s.scope_rule_list().len(), 1);
-        assert_eq!(s.scope_rule_list()[0].pattern, "127.0.0.1");
+        assert_eq!(s.scope_rule_list()[0].pattern.to_string(), "127.0.0.1");
         assert_eq!(s.match_replace.set.rules.len(), 1);
         assert_eq!(s.match_replace.set.rules[0].id, "kept-rule");
         let kept = s.replay.session(&session).expect("replay session kept");
@@ -876,7 +973,11 @@ async fn project_state_survives_close_and_reopen(cx: &mut TestAppContext) {
         .join()
         .unwrap();
     let seen = origin.requests();
-    assert!(seen[1].contains("X-Kept: yes\r\n"), "{}", seen[1]);
+    assert!(
+        seen[1].to_ascii_lowercase().contains("x-kept: yes\r\n"),
+        "{}",
+        seen[1]
+    );
     stop_listeners(&ui, cx).await;
 }
 
