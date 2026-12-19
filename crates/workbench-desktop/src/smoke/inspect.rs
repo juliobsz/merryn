@@ -42,7 +42,7 @@ fn fill_and_start(view: &WeakEntity<AppState>, cx: &mut AsyncApp, upstream: Stri
             upstream,
             roots,
         };
-        this.listener_addr_input = "127.0.0.1:0".to_string();
+        this.set_first_listener_bind("127.0.0.1:0");
         this.toggle_capture(cx);
     });
 }
