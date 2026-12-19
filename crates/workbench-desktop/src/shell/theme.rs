@@ -133,15 +133,16 @@ pub const ACCENTS: &[(&str, &str)] = &[
 ];
 
 pub fn family(id: &str) -> &'static Family {
-    FAMILIES
-        .iter()
-        .find(|f| f.id == id)
-        .unwrap_or(&FAMILIES[0])
+    FAMILIES.iter().find(|f| f.id == id).unwrap_or(&FAMILIES[0])
 }
 
 /// Parses `#rgb` or `#rrggbb` into a normalized `#rrggbb`.
 pub fn parse_accent(input: &str) -> Option<String> {
-    let hex = input.trim().trim_start_matches('#');
+    let raw = input.trim();
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let hex = match hex.len() {
         3 => hex.chars().flat_map(|c| [c, c]).collect(),
         6 => hex.to_string(),
@@ -175,7 +176,15 @@ fn shade(color: &str, amount: f32) -> String {
 
 fn readable_on(color: &str) -> &'static str {
     let (r, g, b) = rgb(color);
-    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55 {
+    let linear = |x: f32| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    if luminance > 0.18 {
         "#0a0a0a"
     } else {
         "#fafafa"
@@ -396,7 +405,7 @@ pub fn set(preference: ThemePreference, window: Option<&mut Window>, cx: &mut Ap
 /// Switches between dark and light (from System, to the opposite of what
 /// is shown now).
 pub fn toggle(window: Option<&mut Window>, cx: &mut App) {
-    let next = if cx.theme_is_dark() {
+    let next = if Theme::global(cx).mode.is_dark() {
         ThemePreference::Light
     } else {
         ThemePreference::Dark
@@ -409,16 +418,6 @@ pub fn appearance_changed(window: &mut Window, cx: &mut App) {
     let data = AppState::global(cx).read(cx).settings.data.clone();
     if data.theme == ThemePreference::System {
         apply_settings(&data, Some(window), cx);
-    }
-}
-
-trait ThemeIsDark {
-    fn theme_is_dark(&self) -> bool;
-}
-
-impl ThemeIsDark for App {
-    fn theme_is_dark(&self) -> bool {
-        Theme::global(self).mode.is_dark()
     }
 }
 

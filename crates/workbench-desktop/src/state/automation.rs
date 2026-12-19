@@ -66,6 +66,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
             .worker_threads(1)
             .max_blocking_threads(2)
             .thread_name("wb-automation")

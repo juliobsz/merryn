@@ -119,7 +119,12 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
                     .text_xs()
                     .text_color(muted_fg)
                     .child(Icon::new(gpui_kit::assets::IconName::Keyboard).small())
-                    .when(!collapsed, |this| this.child("⌘K  Command palette")),
+                    .when(!collapsed, |this| {
+                        this.child(format!(
+                            "{}  Command palette",
+                            super::keymap::palette_shortcut(state, cx)
+                        ))
+                    }),
             ),
         )
 }

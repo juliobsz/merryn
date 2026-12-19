@@ -152,6 +152,8 @@ impl Harness {
 
     fn capture(&mut self, name: &str) -> PathBuf {
         if [
+            "ai-assistant",
+            "settings",
             "history-",
             "http-history",
             "sitemap",
@@ -523,6 +525,153 @@ fn wanted(page: PageId) -> bool {
     }
 }
 
+fn assistant_states(h: &mut Harness) {
+    use crate::pages::assistant::{AssistantPage, PanelTab, QuickAction};
+    use crate::state::assistant::Phase;
+    let origin = crate::tests::replay::Origin::start(crate::tests::assistant::fake_provider);
+    h.state(|s, cx| crate::tests::assistant::setup_provider(s, origin.addr, cx));
+    wait_real(h, |s| s.assistant.selected_item().is_some());
+    h.page::<AssistantPage>(PageId::Assistant, |p, w, cx| {
+        p.base_url.update(cx, |i, cx| {
+            i.set_value(format!("http://{}", origin.addr), w, cx)
+        });
+        p.rewrite_open = true;
+        cx.notify();
+    });
+    h.capture("ai-assistant-rewrite");
+    h.page::<AssistantPage>(PageId::Assistant, |p, _, cx| {
+        p.rewrite_open = false;
+        p.quick_action(QuickAction::Explain, cx)
+    });
+    wait_real(h, |s| matches!(s.assistant.phase, Phase::Review(_)));
+    h.capture("ai-assistant-preview");
+    h.state(|s, cx| s.assistant_confirm(cx));
+    wait_real(h, |s| matches!(s.assistant.phase, Phase::Approval(_)));
+    h.capture("ai-assistant-approval");
+    h.state(|s, cx| s.assistant_resolve(true, cx));
+    wait_real(h, |s| !s.assistant.busy());
+    h.capture("ai-assistant-reply");
+    h.state(|s, cx| {
+        s.assistant_send(
+            crate::state::assistant::Prompt::Text("Which headers are present?".into()),
+            true,
+            cx,
+        );
+    });
+    wait_real(h, |s| matches!(s.assistant.phase, Phase::Review(_)));
+    h.capture("ai-assistant-followup");
+    h.state(|s, cx| s.assistant_cancel_review(cx));
+    h.page::<AssistantPage>(PageId::Assistant, |p, _, cx| {
+        p.panel = PanelTab::Permissions;
+        cx.notify();
+    });
+    h.capture("ai-assistant-permissions");
+    h.page::<AssistantPage>(PageId::Assistant, |p, _, cx| {
+        p.panel = PanelTab::Provider;
+        cx.notify();
+    });
+}
+
+fn settings_states(h: &mut Harness, dir: &Path) {
+    use crate::pages::settings::{SettingsPage, SettingsTab};
+    let page = PageId::Settings;
+    for (tab, name) in [
+        (SettingsTab::Shortcuts, "shortcuts"),
+        (SettingsTab::Integrations, "integrations"),
+        (SettingsTab::Profiles, "profiles"),
+    ] {
+        h.page::<SettingsPage>(page, |p, _, cx| {
+            p.tab = tab;
+            cx.notify();
+        });
+        h.capture(&format!("settings-{name}"));
+        match tab {
+            SettingsTab::Shortcuts => {
+                h.page::<SettingsPage>(page, |p, w, cx| p.record("project.new".into(), w, cx));
+                h.capture("settings-record");
+                h.page::<SettingsPage>(page, |p, _, cx| {
+                    p.candidate = Some(crate::secondary!("o").into());
+                    cx.notify()
+                });
+                h.capture("settings-conflict");
+                h.page::<SettingsPage>(page, |p, _, cx| p.stop_recording(cx));
+            }
+            SettingsTab::Integrations => {
+                h.page::<SettingsPage>(page, |p, w, cx| {
+                    p.bind.update(cx, |i, cx| i.set_value("127.0.0.1:0", w, cx))
+                });
+                h.state(|s, cx| {
+                    s.set_api_bind("127.0.0.1:0", cx);
+                    s.start_api(cx)
+                });
+                wait_real(h, |s| s.integrations.addr().is_some());
+                h.capture("settings-running");
+                h.state(|s, cx| s.toggle_api_token(cx));
+                h.capture("settings-token");
+                h.state(|s, cx| s.toggle_api_token(cx));
+                h.state(|s, cx| s.stop_api(cx));
+            }
+            SettingsTab::Profiles => {
+                let path = dir.join("staging.json");
+                h.state(|s, cx| {
+                    let mut profile = s.export_profile();
+                    profile.appearance.as_mut().unwrap().family = "nord".into();
+                    profile
+                        .scope
+                        .as_mut()
+                        .unwrap()
+                        .push(crate::state::profiles::ScopeEntry {
+                            kind: "in".into(),
+                            pattern: "api.shop.example.test".into(),
+                        });
+                    profile
+                        .shortcuts
+                        .as_mut()
+                        .unwrap()
+                        .insert("page.replay".into(), vec![crate::secondary!("4").into()]);
+                    std::fs::write(&path, serde_json::to_string_pretty(&profile).unwrap()).unwrap();
+                    s.preview_profile_import(&path, cx);
+                });
+                h.capture("settings-import");
+                std::fs::write(&path, "{}").unwrap();
+                h.state(|s, cx| s.preview_profile_import(&path, cx));
+                h.capture("settings-invalid-profile");
+                h.state(|s, cx| s.cancel_profile_import(cx));
+            }
+            SettingsTab::Appearance => {}
+        }
+    }
+    h.page::<SettingsPage>(page, |p, _, cx| {
+        p.tab = SettingsTab::Appearance;
+        cx.notify();
+    });
+    h.cx.update_window(h.window, |_, w, cx| {
+        crate::shell::theme::edit(Some(w), cx, |s| {
+            s.theme_family = "nord".into();
+            s.accent = Some("#8b5cf6".into());
+        })
+    })
+    .unwrap();
+    h.capture("settings-custom");
+    for family in ["solarized", "forest"] {
+        h.cx.update_window(h.window, |_, w, cx| {
+            crate::shell::theme::edit(Some(w), cx, |s| {
+                s.theme_family = family.into();
+                s.accent = None;
+            })
+        })
+        .unwrap();
+        h.capture(&format!("settings-{family}"));
+    }
+    h.cx.update_window(h.window, |_, w, cx| {
+        crate::shell::theme::edit(Some(w), cx, |s| {
+            s.theme_family.clear();
+            s.accent = None;
+        })
+    })
+    .unwrap();
+}
+
 fn run(theme: ThemePreference) {
     let fixture = Fixture::decorated("shots", 240).with_sources();
     let mut h = Harness::launch(theme, &fixture.path);
@@ -553,6 +702,8 @@ fn run(theme: ThemePreference) {
             saved.push(h.capture(&format!("{}-{name}", page.slug())));
         }
         match page {
+            PageId::Assistant => assistant_states(&mut h),
+            PageId::Settings => settings_states(&mut h, &fixture.dir),
             PageId::Sitemap => {
                 h.page::<crate::pages::sitemap::SitemapPage>(page, |p, w, cx| {
                     p.filter.update(cx, |input, cx| {
@@ -625,6 +776,29 @@ fn run(theme: ThemePreference) {
         }
     }
     if std::env::var("SHOTS_PAGES").is_ok_and(|l| !l.trim().is_empty()) {
+        if wanted(PageId::Assistant) || wanted(PageId::Settings) {
+            h.state(|s, cx| s.close_project(cx));
+            h.settle_until(|s| !s.project_open() && !s.project_busy());
+            if wanted(PageId::Assistant) {
+                h.show(PageId::Assistant);
+                h.capture("ai-assistant-no-project");
+            }
+            if wanted(PageId::Settings) {
+                for (tab, name) in [
+                    (crate::pages::settings::SettingsTab::Profiles, "profiles"),
+                    (
+                        crate::pages::settings::SettingsTab::Integrations,
+                        "integrations",
+                    ),
+                ] {
+                    h.page::<crate::pages::settings::SettingsPage>(PageId::Settings, |p, _, cx| {
+                        p.tab = tab;
+                        cx.notify();
+                    });
+                    h.capture(&format!("settings-{name}-no-project"));
+                }
+            }
+        }
         for path in saved {
             eprintln!("saved {}", path.display());
         }
@@ -659,6 +833,7 @@ fn run(theme: ThemePreference) {
     h.state(|s, cx| s.close_project(cx));
     h.settle_until(|s| !s.project_open() && !s.project_busy());
     for page in [
+        PageId::Assistant,
         PageId::Dashboard,
         PageId::History,
         PageId::Proxy,

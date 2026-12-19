@@ -39,11 +39,16 @@ const REVEAL_FRAME: Duration = Duration::from_millis(16);
 const MAX_CONTEXT: usize = 8;
 
 /// Credential store reference of a provider's API key.
-pub(crate) fn key_reference(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Anthropic => "workbench.assistant.api-key.anthropic",
-        ProviderKind::OpenAi => "workbench.assistant.api-key.openai",
-    }
+fn key_reference(settings: &AssistantSettings) -> String {
+    use sha2::{Digest, Sha256};
+    let url = endpoint(settings)
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    format!(
+        "workbench.assistant.{:?}.{:x}",
+        settings.provider,
+        Sha256::digest(url)
+    )
 }
 
 /// Full endpoint URL for `settings`.
@@ -62,6 +67,13 @@ pub(crate) fn endpoint(settings: &AssistantSettings) -> Result<url::Url, String>
         format!("{base}{}", kind.endpoint_path())
     };
     let url = url::Url::parse(&full).map_err(|e| format!("Invalid base URL: {e}"))?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Remove credentials, query parameters and fragments from the base URL.".into());
+    }
     let loopback = url
         .host_str()
         .map(|h| h.trim_matches(['[', ']']))
@@ -74,7 +86,7 @@ pub(crate) fn endpoint(settings: &AssistantSettings) -> Result<url::Url, String>
     }
 }
 
-fn provider(settings: &AssistantSettings) -> Result<Provider, String> {
+pub(crate) fn provider(settings: &AssistantSettings) -> Result<Provider, String> {
     let url = endpoint(settings)?;
     let model = settings.model.trim();
     if model.is_empty() {
@@ -92,15 +104,13 @@ fn provider(settings: &AssistantSettings) -> Result<Provider, String> {
 
 /// The policy for `overrides`, ignoring unknown tool names.
 pub(crate) fn policy(overrides: &std::collections::BTreeMap<String, Permission>) -> Policy {
+    let tools = definitions();
     let known: std::collections::BTreeMap<String, Permission> = overrides
         .iter()
-        .filter(|(name, _)| definitions().iter().any(|d| d["name"] == name.as_str()))
+        .filter(|(name, _)| tools.iter().any(|d| d["name"] == name.as_str()))
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    serde_json::to_value(known)
-        .ok()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+    Policy::try_from(known).unwrap_or_default()
 }
 
 /// Tools the model may call, with their description and effective
@@ -165,6 +175,8 @@ pub struct Conversation {
     pub updated_ms: i64,
     pub provider: ProviderKind,
     pub model: String,
+    #[serde(default)]
+    pub endpoint: String,
     /// Provider messages; resume the conversation with them.
     #[serde(default)]
     pub messages: Vec<Value>,
@@ -177,7 +189,10 @@ pub struct Conversation {
 pub enum Prompt {
     Text(String),
     /// Explain a stored exchange (read with redacted headers by the core).
-    Explain { exchange: i64, label: String },
+    Explain {
+        exchange: i64,
+        label: String,
+    },
     /// Summarize an endpoint from recent matching history.
     Summarize {
         authority: String,
@@ -200,9 +215,10 @@ impl Prompt {
                 "Explain this request and response.".into(),
                 Some(label.clone()),
             ),
-            Prompt::Summarize { label, .. } => {
-                ("Summarize this endpoint's behaviour.".into(), Some(label.clone()))
-            }
+            Prompt::Summarize { label, .. } => (
+                "Summarize this endpoint's behaviour.".into(),
+                Some(label.clone()),
+            ),
             Prompt::Rewrite {
                 instruction, label, ..
             } => (
@@ -267,8 +283,15 @@ impl OutboundPreview {
 
     /// The body formatted for reading.
     pub fn pretty_body(&self) -> String {
+        // The user's traffic comes before the longer tool schemas. Copy
+        // still uses the original bytes, including the original field order.
         serde_json::from_str::<Value>(&self.body)
-            .and_then(|v| serde_json::to_string_pretty(&v))
+            .and_then(|mut v| {
+                if let Some(fields) = v.as_object_mut() {
+                    fields.sort_keys();
+                }
+                serde_json::to_string_pretty(&v)
+            })
             .unwrap_or_else(|_| self.body.clone())
     }
 }
@@ -305,10 +328,11 @@ pub(crate) struct AssistantState {
     rollback: Option<Vec<Value>>,
     /// The prompt under way, for retry.
     pub(crate) last_prompt: Option<Prompt>,
-    tools: Option<(String, Tools)>,
+    tools: Option<(workbench_core::EngineHandle, Tools)>,
     /// Invalidates tasks of a previous project or conversation.
     epoch: u64,
     writer: DocWriter,
+    worker: Option<tokio::task::AbortHandle>,
     reveal_task: Option<Task<()>>,
 }
 
@@ -355,31 +379,52 @@ struct DocWriter {
 }
 
 impl DocWriter {
-    fn put(&self, store: workbench_core::ToolStore, id: String, json: Option<String>, cx: &App) {
+    fn put(
+        &self,
+        store: workbench_core::ToolStore,
+        id: String,
+        json: Option<String>,
+        cx: &mut Context<AppState>,
+    ) {
         self.latest
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(id.clone(), json);
         let this = self.clone();
-        cx.background_executor()
-            .spawn(async move {
-                let _guard = this.lock.lock().unwrap_or_else(|p| p.into_inner());
-                let next = this
-                    .latest
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&id);
-                match next {
-                    Some(Some(json)) => {
-                        let _ = store.put_raw(COLLECTION, &id, &json);
+        let owner = self.latest.clone();
+        let write = cx.background_executor().spawn(async move {
+            let _guard = this.lock.lock().unwrap_or_else(|p| p.into_inner());
+            let next = this
+                .latest
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&id);
+            match next {
+                Some(Some(json)) => store
+                    .put_raw(COLLECTION, &id, &json)
+                    .map_err(|e| e.to_string()),
+                Some(None) => store
+                    .delete(COLLECTION, &id)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                None => Ok(()),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = write.await {
+                this.update(cx, |this, cx| {
+                    if Arc::ptr_eq(&this.assistant.writer.latest, &owner) {
+                        this.toast(
+                            ToastLevel::Error,
+                            format!("Could not update the saved conversation: {err}"),
+                            cx,
+                        );
                     }
-                    Some(None) => {
-                        let _ = store.delete(COLLECTION, &id);
-                    }
-                    None => {}
-                }
-            })
-            .detach();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 }
 
@@ -488,6 +533,9 @@ impl AppState {
     pub(crate) fn reset_assistant(&mut self) {
         let a = &mut self.assistant;
         a.epoch += 1;
+        if let Some(worker) = a.worker.take() {
+            worker.abort();
+        }
         a.conversations.clear();
         a.active = None;
         a.phase = Phase::Idle;
@@ -497,6 +545,9 @@ impl AppState {
         a.reveal = None;
         a.reveal_task = None;
         a.context.clear();
+        a.last_prompt = None;
+        a.restore_draft = None;
+        a.writer = Default::default();
         a.selected_context = None;
         a.load_error = None;
         a.revision += 1;
@@ -505,7 +556,6 @@ impl AppState {
     /// Reads the open project's conversations.
     pub(crate) fn load_assistant(&mut self) {
         self.reset_assistant();
-        self.refresh_key_presence();
         let Ok(store) = self.core.tool_store() else {
             return;
         };
@@ -528,10 +578,10 @@ impl AppState {
 
     /// Re-reads whether the current provider has a stored key.
     pub(crate) fn refresh_key_presence(&mut self) {
-        let reference = key_reference(self.settings.data.assistant.provider);
+        let reference = key_reference(&self.settings.data.assistant);
         self.assistant.key_present = Some(
             self.credential_store()
-                .get(reference)
+                .get(&reference)
                 .is_ok_and(|k| !k.is_empty()),
         );
     }
@@ -543,10 +593,10 @@ impl AppState {
             return;
         }
         let provider = self.settings.data.assistant.provider;
-        match self
-            .credential_store()
-            .put(key_reference(provider), key.as_bytes())
-        {
+        match self.credential_store().put(
+            &key_reference(&self.settings.data.assistant),
+            key.as_bytes(),
+        ) {
             Ok(()) => {
                 self.assistant.key_present = Some(true);
                 self.toast(
@@ -567,8 +617,16 @@ impl AppState {
     }
 
     pub fn forget_assistant_key(&mut self, cx: &mut Context<Self>) {
-        let provider = self.settings.data.assistant.provider;
-        let _ = self.credential_store().delete(key_reference(provider));
+        if let Err(err) = self
+            .credential_store()
+            .delete(&key_reference(&self.settings.data.assistant))
+        {
+            return self.toast(
+                ToastLevel::Error,
+                format!("Could not remove the key: {err}"),
+                cx,
+            );
+        }
         self.assistant.key_present = Some(false);
         self.toast(ToastLevel::Info, "API key removed.", cx);
     }
@@ -579,13 +637,20 @@ impl AppState {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut AssistantSettings),
     ) {
-        let before = self.settings.data.assistant.provider;
+        if self.assistant.busy() {
+            return;
+        }
+        let before = self.settings.data.assistant.clone();
         f(&mut self.settings.data.assistant);
         self.settings.save();
-        if before != self.settings.data.assistant.provider {
+        if before.provider != self.settings.data.assistant.provider
+            || before.base_url != self.settings.data.assistant.base_url
+        {
             self.refresh_key_presence();
         }
-        self.assistant.tools = None;
+        if before.permissions != self.settings.data.assistant.permissions {
+            self.assistant.tools = None;
+        }
         cx.notify();
     }
 
@@ -606,16 +671,18 @@ impl AppState {
         });
     }
 
-    fn assistant_tools(&mut self) -> Option<Tools> {
-        let key = serde_json::to_string(&self.settings.data.assistant.permissions).ok()?;
-        if let Some((k, tools)) = &self.assistant.tools
-            && *k == key
+    pub(super) fn assistant_tools(&mut self) -> Option<Tools> {
+        if let Some((engine, tools)) = &self.assistant.tools
+            && !engine.is_stopped()
         {
             return Some(tools.clone());
         }
         let engine = self.engine()?;
-        let tools = Tools::new(engine, policy(&self.settings.data.assistant.permissions));
-        self.assistant.tools = Some((key, tools.clone()));
+        let tools = Tools::new(
+            engine.clone(),
+            policy(&self.settings.data.assistant.permissions),
+        );
+        self.assistant.tools = Some((engine, tools.clone()));
         Some(tools)
     }
 
@@ -652,6 +719,7 @@ impl AppState {
         if self.assistant.busy() {
             return;
         }
+        self.assistant.last_prompt = None;
         self.assistant.active = None;
         self.assistant.reveal = None;
         self.assistant.revision += 1;
@@ -663,6 +731,7 @@ impl AppState {
             return;
         }
         if self.assistant.conversations.iter().any(|c| c.id == id) {
+            self.assistant.last_prompt = None;
             self.assistant.active = Some(id.to_string());
             self.assistant.reveal = None;
             self.assistant.revision += 1;
@@ -676,10 +745,16 @@ impl AppState {
         }
         self.assistant.conversations.retain(|c| c.id != id);
         if self.assistant.active.as_deref() == Some(id) {
+            self.assistant.last_prompt = None;
             self.assistant.active = self.assistant.conversations.first().map(|c| c.id.clone());
         }
-        if let Ok(store) = self.core.tool_store() {
-            self.assistant.writer.put(store, id.to_string(), None, cx);
+        match self.core.tool_store() {
+            Ok(store) => self.assistant.writer.put(store, id.to_string(), None, cx),
+            Err(err) => self.toast(
+                ToastLevel::Error,
+                format!("Could not delete the saved conversation: {err}"),
+                cx,
+            ),
         }
         self.assistant.revision += 1;
         cx.notify();
@@ -689,10 +764,23 @@ impl AppState {
         let Some(conv) = self.assistant.conversation().cloned() else {
             return;
         };
-        let (Ok(store), Ok(json)) = (self.core.tool_store(), serde_json::to_string(&conv)) else {
-            return;
-        };
-        self.assistant.writer.put(store, conv.id, Some(json), cx);
+        let result = self
+            .core
+            .tool_store()
+            .map_err(|err| err.to_string())
+            .and_then(|store| {
+                serde_json::to_string(&conv)
+                    .map(|json| (store, json))
+                    .map_err(|err| err.to_string())
+            });
+        match result {
+            Ok((store, json)) => self.assistant.writer.put(store, conv.id, Some(json), cx),
+            Err(err) => self.toast(
+                ToastLevel::Error,
+                format!("Could not save the conversation: {err}"),
+                cx,
+            ),
+        }
     }
 
     /// Why sending is not possible now, if it is not.
@@ -745,20 +833,29 @@ impl AppState {
                 0,
                 Conversation {
                     id: id.clone(),
-                    title: title_of(context.as_deref().unwrap_or(&text)),
+                    title: match &prompt {
+                        Prompt::Explain { exchange, .. } => format!("Explain exchange #{exchange}"),
+                        Prompt::Summarize { path, .. } => title_of(&format!("Summary of {path}")),
+                        Prompt::Rewrite { instruction, .. } => title_of(instruction),
+                        Prompt::Text(_) => title_of(&text),
+                    },
                     created_ms: now,
                     updated_ms: now,
                     provider: settings.provider,
                     model: settings.model.clone(),
+                    endpoint: provider.endpoint.to_string(),
                     messages: vec![],
                     transcript: vec![],
                 },
             );
             self.assistant.active = Some(id);
         }
-        let conv = self.assistant.conversation_mut().expect("active conversation");
+        let conv = self
+            .assistant
+            .conversation_mut()
+            .expect("active conversation");
         let messages = conv.messages.clone();
-        let first = messages.is_empty();
+        let first = messages.is_empty() || conv.endpoint != provider.endpoint.as_str();
         conv.transcript.push(Entry::User { text, context });
         conv.updated_ms = now_ms();
         conv.model = settings.model.clone();
@@ -768,7 +865,6 @@ impl AppState {
         self.assistant.reveal = None;
         self.assistant.revision += 1;
         cx.notify();
-        let epoch = self.assistant.epoch;
         let job = super::automation::runtime().spawn(async move {
             let mut assistant = Assistant::resume(provider, tools, messages);
             let queued = match &prompt {
@@ -784,23 +880,44 @@ impl AppState {
             let preview = queued.and_then(|_| assistant.preview());
             (assistant, preview)
         });
+        self.await_assistant(
+            job,
+            cx,
+            move |this, (assistant, preview), cx| match preview {
+                Ok(body) if first || review => {
+                    this.assistant.revision += 1;
+                    this.assistant.live = Some(assistant);
+                    this.assistant.phase = Phase::Review(OutboundPreview::new(&settings, body));
+                    cx.notify();
+                }
+                Ok(_) => this.assistant_step(assistant, cx),
+                Err(err) => this.assistant_fail(err, cx),
+            },
+        );
+    }
+
+    /// Keep a single cancellable worker per chat and discard late results
+    /// after a project switch.
+    fn await_assistant<T: Send + 'static>(
+        &mut self,
+        job: tokio::task::JoinHandle<T>,
+        cx: &mut Context<Self>,
+        finish: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let epoch = self.assistant.epoch;
+        self.assistant.worker = Some(job.abort_handle());
         cx.spawn(async move |this, cx| {
-            let Ok((assistant, preview)) = job.await else {
-                return;
-            };
+            let result = job.await;
             this.update(cx, |this, cx| {
                 if this.assistant.epoch != epoch {
                     return;
                 }
-                match preview {
-                    Ok(body) if first || review => {
-                        this.assistant.live = Some(assistant);
-                        this.assistant.phase =
-                            Phase::Review(OutboundPreview::new(&settings, body));
-                        cx.notify();
+                this.assistant.worker = None;
+                match result {
+                    Ok(value) => finish(this, value, cx),
+                    Err(_) => {
+                        this.assistant_fail("Assistant worker stopped unexpectedly.".into(), cx)
                     }
-                    Ok(_) => this.assistant_step(assistant, cx),
-                    Err(err) => this.assistant_fail(err, cx),
                 }
             })
             .ok();
@@ -844,15 +961,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Shows what the next request will contain without sending (only
-    /// while a review is open, the preview is the request itself).
-    pub(crate) fn assistant_preview(&self) -> Option<&OutboundPreview> {
-        match &self.assistant.phase {
-            Phase::Review(p) => Some(p),
-            _ => None,
-        }
-    }
-
     /// Approves or declines the pending tool call, just this once.
     pub fn assistant_resolve(&mut self, allow: bool, cx: &mut Context<Self>) {
         let Phase::Approval(call) = self.assistant.phase.clone() else {
@@ -882,23 +990,14 @@ impl AppState {
         });
         self.assistant.revision += 1;
         cx.notify();
-        let epoch = self.assistant.epoch;
+        let before = assistant.messages().len();
         let job = super::automation::runtime().spawn(async move {
             let result = assistant.resolve(&call, allow).await;
             (assistant, result)
         });
-        cx.spawn(async move |this, cx| {
-            let Ok((assistant, result)) = job.await else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.assistant.epoch == epoch {
-                    this.assistant_turn((assistant, result), 0, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.await_assistant(job, cx, move |this, step, cx| {
+            this.assistant_turn(step, before, cx)
+        });
     }
 
     /// Runs one provider round of `assistant`.
@@ -908,11 +1007,10 @@ impl AppState {
         cx.notify();
         let before = assistant.messages().len();
         let store = self.credential_store();
-        let reference = key_reference(self.settings.data.assistant.provider);
-        let epoch = self.assistant.epoch;
+        let reference = key_reference(&self.settings.data.assistant);
         let job = super::automation::runtime().spawn(async move {
             // The key is read at call time and dropped right after.
-            let result = match store.get(reference) {
+            let result = match store.get(&reference) {
                 Ok(key) => match std::str::from_utf8(&key) {
                     Ok(key) => assistant.step(key).await,
                     Err(_) => Err("the stored API key is not valid text".into()),
@@ -921,22 +1019,18 @@ impl AppState {
             };
             (assistant, result)
         });
-        cx.spawn(async move |this, cx| {
-            let Ok(step) = job.await else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.assistant.epoch == epoch {
-                    this.assistant_turn(step, before, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.await_assistant(job, cx, move |this, step, cx| {
+            this.assistant_turn(step, before, cx)
+        });
     }
 
     /// Records a step's messages and continues, asks or finishes.
-    fn assistant_turn(&mut self, (assistant, result): StepResult, before: usize, cx: &mut Context<Self>) {
+    fn assistant_turn(
+        &mut self,
+        (assistant, result): StepResult,
+        before: usize,
+        cx: &mut Context<Self>,
+    ) {
         let turn = match result {
             Ok(turn) => turn,
             Err(err) => return self.assistant_fail(err, cx),
@@ -953,6 +1047,8 @@ impl AppState {
             conv.updated_ms = now_ms();
             if matches!(turn, Turn::Complete(_)) {
                 conv.messages = messages.clone();
+                conv.provider = self.settings.data.assistant.provider;
+                conv.endpoint = endpoint(&self.settings.data.assistant).unwrap().to_string();
                 reveal = conv.transcript[start..]
                     .iter()
                     .rposition(|e| matches!(e, Entry::Assistant { .. }))
@@ -972,6 +1068,7 @@ impl AppState {
                 self.assistant.live = None;
                 self.assistant.rollback = None;
                 self.save_conversation(cx);
+                self.assistant.last_prompt = None;
                 if let Some(entry) = reveal {
                     self.start_reveal(entry, cx);
                 }
@@ -1034,6 +1131,7 @@ impl AppState {
                             return true;
                         };
                         r.shown += step;
+                        a.revision += 1;
                         let done = r.shown >= len;
                         if done {
                             a.reveal = None;
@@ -1122,14 +1220,34 @@ mod tests {
         ]})];
         let entries = entries_for(&messages, &policy);
         assert!(matches!(&entries[0], Entry::Assistant { text } if text == "Let me look."));
-        assert!(matches!(&entries[1], Entry::Tool { outcome: ToolOutcome::Ran, .. }));
-        assert!(matches!(&entries[2], Entry::Tool { outcome: ToolOutcome::Pending, .. }));
+        assert!(matches!(
+            &entries[1],
+            Entry::Tool {
+                outcome: ToolOutcome::Ran,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &entries[2],
+            Entry::Tool {
+                outcome: ToolOutcome::Pending,
+                ..
+            }
+        ));
         let mut transcript = entries;
         mark_failures(
             &mut transcript,
-            &[json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]})],
+            &[
+                json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}),
+            ],
         );
-        assert!(matches!(&transcript[1], Entry::Tool { outcome: ToolOutcome::Failed, .. }));
+        assert!(matches!(
+            &transcript[1],
+            Entry::Tool {
+                outcome: ToolOutcome::Failed,
+                ..
+            }
+        ));
     }
 
     #[test]

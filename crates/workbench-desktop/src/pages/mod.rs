@@ -19,9 +19,9 @@
 //!
 //! Pages talk to the core only through [`crate::state::AppState`].
 
+pub mod assistant;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod automation_shots;
-pub mod assistant;
 pub mod comparer;
 pub mod dashboard;
 pub mod decoder;

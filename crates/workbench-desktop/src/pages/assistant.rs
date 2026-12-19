@@ -18,7 +18,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -51,21 +51,22 @@ pub struct AssistantPage {
     scroll: ScrollHandle,
     /// Transcript revision last scrolled to.
     seen_revision: u64,
+    project_epoch: u64,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AssistantPage {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        let project_epoch = state.read(cx).project_epoch;
         let settings = state.read(cx).settings.data.assistant.clone();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("Ask about this project's traffic…")
         });
-        let instruction = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("e.g. change the quantity to 1000")
-        });
+        let instruction = cx
+            .new(|cx| InputState::new(window, cx).placeholder("e.g. change the quantity to 1000"));
         let base_url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(settings.provider.default_base_url())
@@ -93,7 +94,10 @@ impl AssistantPage {
                 &composer,
                 window,
                 |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { secondary: true, .. } = event {
+                    if let InputEvent::PressEnter {
+                        secondary: true, ..
+                    } = event
+                    {
                         this.send(false, window, cx);
                     }
                 },
@@ -107,28 +111,19 @@ impl AssistantPage {
                     }
                 },
             ),
-            cx.subscribe(&base_url, |this, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let value = input.read(cx).value().to_string();
-                    this.state.update(cx, |s, cx| {
-                        s.edit_assistant_settings(cx, |a| a.base_url = value)
-                    });
-                }
-            }),
-            cx.subscribe(&model, |this, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let value = input.read(cx).value().trim().to_string();
-                    this.state
-                        .update(cx, |s, cx| s.edit_assistant_settings(cx, |a| a.model = value));
-                }
-            }),
+            cx.subscribe(&base_url, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&model, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe_in(&key, window, |this, _, event: &InputEvent, window, cx| {
+                cx.notify();
                 if let InputEvent::PressEnter { .. } = event {
                     this.save_key(window, cx);
                 }
             }),
         ];
-        state.update(cx, |s, cx| s.assistant_take_inbox(cx));
+        state.update(cx, |s, cx| {
+            s.refresh_key_presence();
+            s.assistant_take_inbox(cx);
+        });
         Self {
             state,
             composer,
@@ -140,12 +135,23 @@ impl AssistantPage {
             panel: PanelTab::Provider,
             scroll: ScrollHandle::new(),
             seen_revision: u64::MAX,
+            project_epoch,
             _subscriptions: subscriptions,
         }
     }
 
     /// Pushes state that changed on its own into the widgets.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let epoch = self.state.read(cx).project_epoch;
+        if self.project_epoch != epoch {
+            self.project_epoch = epoch;
+            self.rewrite_open = false;
+            self.composer
+                .update(cx, |c, cx| c.set_value("", window, cx));
+            self.instruction
+                .update(cx, |c, cx| c.set_value("", window, cx));
+            self.key.update(cx, |c, cx| c.set_value("", window, cx));
+        }
         let restore = self
             .state
             .update(cx, |s, _| s.assistant.restore_draft.take());
@@ -160,11 +166,18 @@ impl AssistantPage {
         }
     }
 
+    fn provider_dirty(&self, cx: &App) -> bool {
+        let saved = &self.state.read(cx).settings.data.assistant;
+        saved.base_url != self.base_url.read(cx).value().trim()
+            || saved.model != self.model.read(cx).value().trim()
+            || !self.key.read(cx).value().is_empty()
+    }
+
     /// Sends the composer text; with `review`, shows the outbound request
     /// first.
     pub(crate) fn send(&mut self, review: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() || self.provider_dirty(cx) {
             return;
         }
         let state = self.state.read(cx);
@@ -204,15 +217,16 @@ impl AssistantPage {
             }
         };
         self.state
-            .update(cx, |s, cx| s.assistant_send(prompt, false, cx));
+            .update(cx, |s, cx| s.assistant_send(prompt, true, cx));
     }
 
-    fn rewrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn rewrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let instruction = self.instruction.read(cx).value().trim().to_string();
         let Some(item) = self.state.read(cx).assistant.selected_item().cloned() else {
             return;
         };
-        if instruction.is_empty() {
+        if instruction.is_empty() || self.provider_dirty(cx) || self.state.read(cx).assistant.busy()
+        {
             return;
         }
         let prompt = Prompt::Rewrite {
@@ -224,19 +238,39 @@ impl AssistantPage {
             .update(cx, |i, cx| i.set_value("", window, cx));
         self.rewrite_open = false;
         self.state
-            .update(cx, |s, cx| s.assistant_send(prompt, false, cx));
+            .update(cx, |s, cx| s.assistant_send(prompt, true, cx));
     }
 
     pub(crate) fn save_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.key.read(cx).value().to_string();
-        if key.trim().is_empty() {
+        let mut settings = self.state.read(cx).settings.data.assistant.clone();
+        settings.model = self.model.read(cx).value().trim().to_string();
+        settings.base_url = self.base_url.read(cx).value().trim().to_string();
+        if let Err(err) = crate::state::assistant::provider(&settings) {
+            self.state.update(cx, |s, cx| {
+                s.toast(crate::state::ToastLevel::Error, err, cx)
+            });
             return;
         }
-        self.state.update(cx, |s, cx| s.save_assistant_key(&key, cx));
+        self.state.update(cx, |s, cx| {
+            if s.assistant.busy() {
+                return;
+            }
+            s.edit_assistant_settings(cx, |a| *a = settings);
+            if key.trim().is_empty() {
+                s.toast(
+                    crate::state::ToastLevel::Success,
+                    "Provider settings saved.",
+                    cx,
+                );
+            } else {
+                s.save_assistant_key(&key, cx);
+            }
+        });
         self.key.update(cx, |k, cx| k.set_value("", window, cx));
     }
 
-    fn conversations(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn conversations(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let state = self.state.read(cx);
         let a = &state.assistant;
@@ -286,16 +320,18 @@ impl AssistantPage {
                     })),
             );
         let list = if rows.is_empty() {
-            div().p_4().child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(if project {
-                        "No conversations yet. Ask a question to start one."
-                    } else {
-                        "Conversations are saved with each project."
-                    }),
-            )
+            div()
+                .p_4()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if project {
+                            "No conversations yet. Ask a question to start one."
+                        } else {
+                            "Conversations are saved with each project."
+                        }),
+                )
         } else {
             div().p_1().children(rows.into_iter().enumerate().map(
                 |(ix, (id, title, when, prompts))| {
@@ -379,7 +415,7 @@ impl AssistantPage {
             )
     }
 
-    fn context_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn context_bar(&self, cx: &Context<Self>) -> Option<Div> {
         let theme = cx.theme();
         let state = self.state.read(cx);
         let a = &state.assistant;
@@ -387,7 +423,7 @@ impl AssistantPage {
             return None;
         }
         let selected = a.selected_context;
-        let busy = a.busy() || state.assistant_blocker().is_some();
+        let busy = a.busy() || self.provider_dirty(cx) || state.assistant_blocker().is_some();
         let has_body = a
             .selected_item()
             .is_some_and(|i| !body_of(&i.request).is_empty());
@@ -450,22 +486,22 @@ impl AssistantPage {
                     .small()
                     .outline()
                     .icon(Icon::new(gpui_kit::assets::IconName::Sparkles))
-                    .label("Explain this request/response")
+                    .label("Explain exchange")
                     .disabled(busy || selected.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_action(QuickAction::Explain, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.quick_action(QuickAction::Explain, cx)),
+                    ),
             )
             .child(
                 Button::new("qa-summarize")
                     .small()
                     .outline()
                     .icon(Icon::new(gpui_kit::assets::IconName::ScrollText))
-                    .label("Summarize endpoint behaviour")
+                    .label("Summarize endpoint")
                     .disabled(busy || selected.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_action(QuickAction::Summarize, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.quick_action(QuickAction::Summarize, cx)),
+                    ),
             )
             .child(
                 Button::new("qa-rewrite")
@@ -515,17 +551,29 @@ impl AssistantPage {
                                 .text_color(theme.muted_foreground)
                                 .child("FROM HISTORY"),
                         )
-                        .child(h_flex().gap_1().flex_wrap().children(chips)),
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .flex_wrap()
+                                .children(chips),
+                        ),
                 )
                 .child(actions)
                 .children(rewrite),
         )
     }
 
-    fn composer_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn composer_area(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let state = self.state.read(cx);
-        let blocker = state.assistant_blocker();
+        let blocker = if self.provider_dirty(cx) {
+            Some("Save your provider changes before sending.".into())
+        } else {
+            state.assistant_blocker()
+        };
+        let disabled = blocker.is_some() || state.assistant.busy();
         let busy = state.assistant.busy();
         let context = self.context_bar(cx);
         let theme_border = theme.border;
@@ -545,7 +593,11 @@ impl AssistantPage {
                     .rounded_lg()
                     .border_1()
                     .border_color(theme_border)
-                    .child(Textarea::new(&self.composer).appearance(false))
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .disabled(busy),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
@@ -561,7 +613,7 @@ impl AssistantPage {
                                     } else {
                                         "Ctrl+Enter"
                                     }))
-                                    .child("to send · the outbound request is shown before a conversation's first send"),
+                                    .child("to send"),
                             )
                             .child(
                                 Button::new("assistant-preview")
@@ -569,7 +621,7 @@ impl AssistantPage {
                                     .ghost()
                                     .label("Preview")
                                     .tooltip("Show exactly what will be sent, then send")
-                                    .disabled(busy)
+                                    .disabled(disabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.send(true, window, cx)
                                     })),
@@ -580,7 +632,7 @@ impl AssistantPage {
                                     .primary()
                                     .icon(Icon::new(gpui_kit::assets::IconName::Send))
                                     .label("Send")
-                                    .disabled(busy)
+                                    .disabled(disabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.send(false, window, cx)
                                     })),
@@ -599,7 +651,7 @@ pub enum QuickAction {
 
 fn relative_time(ms: i64) -> String {
     let now = jiff::Timestamp::now().as_millisecond();
-    let minutes = (now - ms).max(0) / 60_000;
+    let minutes = now.saturating_sub(ms).max(0) / 60_000;
     match minutes {
         0 => "just now".into(),
         1..=59 => format!("{minutes} min ago"),
@@ -619,30 +671,35 @@ impl Render for AssistantPage {
         let project = state.project_open();
         let settings = state.settings.data.assistant.clone();
         let load_error = state.assistant.load_error.clone();
-        let empty = state.assistant.transcript().is_empty()
-            && matches!(state.assistant.phase, Phase::Idle);
+        let empty =
+            state.assistant.transcript().is_empty() && matches!(state.assistant.phase, Phase::Idle);
         let theme = cx.theme();
+        let border = theme.border;
         let header = page_header(meta.icon, meta.title, meta.summary, cx).child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .bg(theme.muted)
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .font_family(theme.mono_font_family.clone())
-                        .child(format!("{} · {}", settings.provider.label(), settings.model)),
-                ),
+            h_flex().gap_2().child(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .max_w(px(360.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .font_family(theme.mono_font_family.clone())
+                    .child(format!(
+                        "{} · {}",
+                        settings.provider.label(),
+                        settings.model
+                    )),
+            ),
         );
         let center: AnyElement = if !project {
             empty_state(
                 gpui_kit::assets::IconName::Bot,
                 "Open a project to chat about its traffic",
                 "Conversations are saved with each project. Configure the provider and \
-                 permissions on the right in the meantime; your API key stays in the OS \
+                 permissions on the right. Your API key stays in the OS \
                  credential store.",
                 cx,
             )
@@ -666,8 +723,7 @@ impl Render for AssistantPage {
                                 .py_4()
                                 .gap_3()
                                 .children(
-                                    load_error
-                                        .map(|e| inline_message(MessageKind::Error, e, cx)),
+                                    load_error.map(|e| inline_message(MessageKind::Error, e, cx)),
                                 )
                                 .when(empty, |d| d.child(transcript::welcome(cx)))
                                 .children(transcript::entries(self, window, cx))
@@ -677,22 +733,19 @@ impl Render for AssistantPage {
                 .child(
                     div()
                         .border_t_1()
-                        .border_color(theme.border)
+                        .border_color(border)
                         .child(self.composer_area(cx)),
                 )
                 .into_any_element()
         };
-        v_flex()
-            .size_full()
-            .child(header)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .child(self.conversations(cx))
-                    .child(div().flex_1().min_w_0().h_full().child(center))
-                    .child(panel::render(self, window, cx)),
-            )
+        v_flex().size_full().child(header).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .child(self.conversations(cx))
+                .child(div().flex_1().min_w_0().h_full().child(center))
+                .child(panel::render(self, window, cx)),
+        )
     }
 }

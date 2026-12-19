@@ -557,6 +557,8 @@ impl AppState {
         self.reset_environments();
         self.reset_assistant();
         self.reset_integrations();
+        self.match_replace = Default::default();
+        self.profiles = Default::default();
         let previous_project = self.core.project_info().map(|info| info.id.clone());
         let requested_path = match &action {
             ProjectAction::Create(path) | ProjectAction::Open(path) => Some(path.clone()),

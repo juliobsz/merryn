@@ -8,16 +8,10 @@ use workbench_core::{ListenerState, ProjectState};
 
 use super::{Shell, palette, theme};
 
-/// Shortcut label of the command palette.
-pub const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⌘K"
-} else {
-    "Ctrl+K"
-};
-
 pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> impl IntoElement {
     let state = shell.state.read(cx);
     let snapshot = state.snapshot();
+    let shortcut = super::keymap::palette_shortcut(state, cx);
     let meta = shell.active.meta();
     let theme = cx.theme();
     let (border, muted, muted_fg, fg, bg) = (
@@ -94,7 +88,7 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
                 .ghost()
                 .small()
                 .icon(Icon::new(gpui_kit::assets::IconName::Search))
-                .label(format!("Search pages and actions   {PALETTE_SHORTCUT}"))
+                .label(format!("Search pages and actions   {shortcut}"))
                 .on_click(|_, window, cx| palette::open(window, cx)),
         )
         .child(

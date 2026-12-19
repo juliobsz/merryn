@@ -53,25 +53,35 @@ pub fn commands() -> Vec<CommandInfo> {
     out
 }
 
-/// Normalizes a keystroke string (`cmd-K` → `cmd-k`); `None` when invalid.
-pub fn normalize(keys: &str, cx: &App) -> Option<String> {
-    let parts: Vec<String> = keys
-        .split_whitespace()
-        .map(|k| {
-            Keystroke::parse_with_os(k, cx.platform_info().os)
-                .ok()
-                .map(|k| k.unparse(cx.platform_info().os))
-        })
-        .collect::<Option<_>>()?;
-    (!parts.is_empty()).then(|| parts.join(" "))
+pub fn editor_commands(cx: &App) -> Vec<CommandInfo> {
+    let mut list = commands();
+    for group in palette::dynamic_groups(cx) {
+        list.extend(group.entries.into_iter().map(|e| CommandInfo {
+            id: e.id,
+            label: e.label,
+            group: group.label,
+            defaults: e.default_keys,
+        }));
+    }
+    list
 }
 
 /// The keystrokes of every command: defaults with the overrides applied.
 pub fn effective(
     overrides: &BTreeMap<String, Vec<String>>,
 ) -> Vec<(CommandInfo, Vec<String>, bool)> {
+    let plugins = overrides
+        .keys()
+        .filter(|id| id.starts_with("plugin."))
+        .map(|id| CommandInfo {
+            id: id.clone().into(),
+            label: id.clone().into(),
+            group: "Plugins",
+            defaults: vec![],
+        });
     commands()
         .into_iter()
+        .chain(plugins)
         .map(|info| match overrides.get(info.id.as_ref()) {
             Some(keys) => {
                 let keys = keys.clone();
@@ -109,42 +119,31 @@ pub fn rebind(overrides: &mut BTreeMap<String, Vec<String>>, id: &str, keys: &st
     }
     if let Some(info) = commands().into_iter().find(|c| c.id == id) {
         set(overrides, &info, vec![keys.to_string()]);
+    } else if id.starts_with("plugin.") {
+        overrides.insert(id.into(), vec![keys.to_string()]);
     }
 }
 
 /// Restores the default keystrokes of `id`.
 pub fn reset(overrides: &mut BTreeMap<String, Vec<String>>, id: &str) {
+    if let Some(info) = commands().into_iter().find(|c| c.id == id) {
+        for key in info.defaults {
+            rebind(overrides, id, key);
+        }
+    }
     overrides.remove(id);
 }
 
 fn set(overrides: &mut BTreeMap<String, Vec<String>>, info: &CommandInfo, keys: Vec<String>) {
-    if keys.iter().map(String::as_str).eq(info.defaults.iter().copied()) {
+    if keys
+        .iter()
+        .map(String::as_str)
+        .eq(info.defaults.iter().copied())
+    {
         overrides.remove(info.id.as_ref());
     } else {
         overrides.insert(info.id.to_string(), keys);
     }
-}
-
-/// Window-wide action names this module owns in the keymap. The legacy
-/// unit actions are listed so their old static bindings are replaced too.
-fn managed(name: &str) -> bool {
-    name == "workbench::RunCommand"
-        || matches!(
-            name,
-            "workbench::OpenPalette"
-                | "workbench::ToggleSidebar"
-                | "workbench::NewProject"
-                | "workbench::OpenProject"
-                | "workbench::CloseProject"
-                | "workbench::BackUpProject"
-                | "workbench::RestoreBackup"
-                | "workbench::ToggleCapture"
-                | "workbench::GoToHistory"
-                | "workbench::GoToProxy"
-                | "workbench::GoToDashboard"
-                | "history::FocusFilter"
-                | "history::OpenExport"
-        )
 }
 
 /// Replaces the window-wide bindings with the effective shortcuts.
@@ -170,7 +169,7 @@ pub fn apply(overrides: &BTreeMap<String, Vec<String>>, cx: &mut App) {
         let mut keymap = keymap.borrow_mut();
         let kept: Vec<KeyBinding> = keymap
             .bindings()
-            .filter(|b| !managed(b.action().name()))
+            .filter(|b| !b.action().as_any().is::<RunCommand>())
             .cloned()
             .collect();
         keymap.clear();
@@ -182,7 +181,12 @@ pub fn apply(overrides: &BTreeMap<String, Vec<String>>, cx: &mut App) {
 
 /// Applies the shortcuts saved in the app state's settings.
 pub fn apply_saved(cx: &mut App) {
-    let overrides = AppState::global(cx).read(cx).settings.data.shortcuts.clone();
+    let overrides = AppState::global(cx)
+        .read(cx)
+        .settings
+        .data
+        .shortcuts
+        .clone();
     apply(&overrides, cx);
 }
 
@@ -192,13 +196,23 @@ pub fn run(id: &str, window: &mut Window, cx: &mut App) {
         palette::open(window, cx);
         return;
     }
-    let groups = palette::groups();
+    let mut groups = palette::groups();
+    if id.starts_with("plugin.") {
+        groups.extend(palette::dynamic_groups(cx));
+    }
     if let Some(entry) = groups
         .iter()
         .flat_map(|g| g.entries.iter())
         .find(|e| e.id == id)
     {
         (entry.run)(window, cx);
+    }
+}
+
+pub fn palette_shortcut(state: &AppState, cx: &App) -> String {
+    match state.settings.data.shortcuts.get(PALETTE) {
+        Some(keys) => keys.first().map(|k| display(k, cx)).unwrap_or_default(),
+        None => display(crate::secondary!("k"), cx),
     }
 }
 
@@ -232,11 +246,7 @@ mod tests {
             vec![crate::secondary!("shift-p").to_string()]
         );
         reset(&mut overrides, "page.replay");
-        rebind(
-            &mut overrides,
-            PALETTE,
-            crate::secondary!("k"),
-        );
+        rebind(&mut overrides, PALETTE, crate::secondary!("k"));
         assert!(!overrides.contains_key("page.replay"));
         assert_eq!(overrides[PALETTE], vec![palette_key.to_string()]);
     }
