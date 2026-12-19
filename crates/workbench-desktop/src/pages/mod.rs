@@ -20,10 +20,17 @@
 //! Pages talk to the core only through [`crate::state::AppState`].
 
 pub mod dashboard;
+pub mod findings;
 pub mod history;
+#[path = "../state/scanner.rs"]
+pub(crate) mod passive;
 pub mod placeholder;
 pub mod projects;
 pub mod proxy;
+pub mod reports;
+#[path = "../state/findings.rs"]
+pub(crate) mod results;
+pub mod scanner;
 pub mod scope;
 pub mod settings;
 
@@ -290,13 +297,8 @@ pub static PAGES: &[PageMeta] = &[
         "Scanner",
         Scanning,
         ScanSearch,
-        "Passive and active vulnerability checks",
-        placeholder::build,
-        [
-            "Passive checks on captured traffic",
-            "Active scan with insertion points",
-            "JavaScript and library analysis"
-        ]
+        "Review captured traffic with passive checks",
+        scanner::build
     ),
     page!(
         Discovery,
@@ -329,18 +331,16 @@ pub static PAGES: &[PageMeta] = &[
         "Findings",
         Results,
         Bug,
-        "Issues found by scans and by hand",
-        placeholder::build,
-        ["Severity and confidence", "Evidence linked to exchanges"]
+        "Review evidence and triage project findings",
+        findings::build
     ),
     page!(
         Reports,
         "Reports",
         Results,
         FileText,
-        "Export findings as reports",
-        placeholder::build,
-        ["HTML and Markdown reports", "Templates"]
+        "Preview and export project findings",
+        reports::build
     ),
     page!(
         Decoder,
