@@ -12,6 +12,7 @@ pub mod hex_view;
 pub mod kv_table;
 pub mod message_editor;
 pub mod pretty;
+pub mod results;
 
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme, ColorName, Icon, Sizable, StyledExt, h_flex, v_flex};
