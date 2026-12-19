@@ -19,9 +19,12 @@
 //!
 //! Pages talk to the core only through [`crate::state::AppState`].
 
+pub mod comparer;
 pub mod dashboard;
+pub mod decoder;
 pub mod findings;
 pub mod history;
+pub mod jwt;
 #[path = "../state/scanner.rs"]
 pub(crate) mod passive;
 pub mod placeholder;
@@ -348,12 +351,7 @@ pub static PAGES: &[PageMeta] = &[
         Utilities,
         Binary,
         "Encode, decode and hash in layers",
-        placeholder::build,
-        [
-            "URL, HTML, Base64, hex",
-            "MD5, SHA hashes",
-            "Multi-layer chains"
-        ]
+        decoder::build
     ),
     page!(
         Comparer,
@@ -361,8 +359,7 @@ pub static PAGES: &[PageMeta] = &[
         Utilities,
         GitCompare,
         "Differences between requests, responses or text",
-        placeholder::build,
-        ["Word and byte diffs", "Side-by-side view"]
+        comparer::build
     ),
     page!(
         Sequencer,
@@ -375,16 +372,11 @@ pub static PAGES: &[PageMeta] = &[
     ),
     page!(
         Jwt,
-        "JWT Editor",
+        "JWT Inspector",
         Utilities,
         KeyRound,
-        "Decode, edit and re-sign JSON Web Tokens",
-        placeholder::build,
-        [
-            "Header and claims editor",
-            "Sign with HS/RS/ES keys",
-            "None-algorithm and key-confusion attacks"
-        ]
+        "Inspect claims and verify a local signature",
+        jwt::build
     ),
     page!(
         Oast,
