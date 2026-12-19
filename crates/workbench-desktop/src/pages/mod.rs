@@ -162,7 +162,7 @@ pub static PAGES: &[PageMeta] = &[
         "Proxy",
         Proxy,
         Server,
-        "Listener, HTTPS inspection and the project CA",
+        "Listeners, TLS, upstream proxy, DNS and the project CA",
         proxy::build
     ),
     page!(
