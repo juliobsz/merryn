@@ -21,6 +21,7 @@ pub mod project;
 pub mod scope;
 pub mod tools;
 pub mod trust;
+pub mod websocket;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
