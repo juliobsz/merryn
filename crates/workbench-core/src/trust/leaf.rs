@@ -92,10 +92,7 @@ impl LeafIssuer {
             .map_err(|_| crypto("the host is not a valid certificate name"))?;
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, host);
-        dn.push(
-            DnType::OrganizationName,
-            "HTTP Inspection Workbench (Local Only)",
-        );
+        dn.push(DnType::OrganizationName, "Merryn (Local Only)");
         params.distinguished_name = dn;
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];

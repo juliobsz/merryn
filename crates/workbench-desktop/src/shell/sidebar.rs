@@ -101,7 +101,7 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
                                         .font_semibold()
                                         .text_color(fg)
                                         .truncate()
-                                        .child("Workbench"),
+                                        .child("Merryn"),
                                 )
                                 .child(
                                     div()

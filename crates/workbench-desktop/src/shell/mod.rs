@@ -37,6 +37,10 @@ actions!(
         GoToHistory,
         GoToProxy,
         GoToDashboard,
+        Quit,
+        Hide,
+        HideOthers,
+        ShowAll,
     ]
 );
 
@@ -57,6 +61,35 @@ macro_rules! secondary {
 pub fn bind_keys(overrides: &std::collections::BTreeMap<String, Vec<String>>, cx: &mut App) {
     crate::pages::history::bind_keys(cx);
     keymap::apply(overrides, cx);
+}
+
+/// The application menu and its standard shortcuts. On macOS this is the
+/// bold "Merryn" menu next to the Apple menu. Quit goes through the same
+/// path as closing the window, so the open project is closed cleanly first.
+pub fn install_app_menu(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx: &mut App| {
+        let state = AppState::global(cx);
+        if state.update(cx, |state, cx| state.request_quit(cx)) {
+            cx.quit();
+        }
+    });
+    cx.on_action(|_: &Hide, cx: &mut App| cx.hide());
+    cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
+    cx.bind_keys([
+        KeyBinding::new(secondary!("q"), Quit, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-h", Hide, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+    ]);
+    cx.set_menus([Menu::new(workbench_core::APP_TITLE).items([
+        MenuItem::action(format!("Hide {}", workbench_core::APP_TITLE), Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
+        MenuItem::action(format!("Quit {}", workbench_core::APP_TITLE), Quit),
+    ])]);
 }
 
 /// The window's root view.

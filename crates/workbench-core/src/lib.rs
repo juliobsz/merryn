@@ -271,7 +271,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Product working title, kept independent of repository slug per `CONTEXT.md`.
-pub const APP_TITLE: &str = "HTTP inspection workbench";
+pub const APP_TITLE: &str = "Merryn";
 
 /// Default upper bound on queued notifications awaiting UI consumption.
 pub const DEFAULT_NOTIFICATION_CAPACITY: usize = 64;

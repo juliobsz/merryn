@@ -13,7 +13,7 @@ use workbench_core::{
 
 use workbench_server::{Result, api, check_bind, mcp, new_token};
 
-const USAGE: &str = "workbench-server [mcp] --project PATH [--create] [--policy PATH]
+const USAGE: &str = "merryn-server [mcp] --project PATH [--create] [--policy PATH]
                  [--listen IP:PORT]... [--api IP:PORT] [--token-file PATH] [--allow-remote]";
 
 struct Args {

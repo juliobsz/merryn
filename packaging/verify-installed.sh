@@ -80,15 +80,15 @@ install_to() {
   case "$platform" in
     windows)
       powershell -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$archive")' -DestinationPath '$(cygpath -w "$dest")'"
-      find "$dest" -name workbench-desktop.exe -type f | head -1
+      find "$dest" -name merryn.exe -type f | head -1
       ;;
     macos)
       ditto -x -k "$archive" "$dest"
-      find "$dest" -path '*.app/Contents/MacOS/workbench-desktop' -type f | head -1
+      find "$dest" -path '*.app/Contents/MacOS/merryn' -type f | head -1
       ;;
     linux)
       tar -xzf "$archive" -C "$dest"
-      find "$dest" -path '*/bin/workbench-desktop' -type f | head -1
+      find "$dest" -path '*/bin/merryn' -type f | head -1
       ;;
   esac
 }
@@ -157,7 +157,7 @@ mem=--smoke-trust-memory
 
 # 1. Help and first window.
 "$exe" --help > "$logs/help.log" 2>&1 || fail "--help exited non-zero"
-grep -q '^Usage: workbench-desktop' "$logs/help.log" || fail "--help printed no usage"
+grep -q '^Usage: merryn' "$logs/help.log" || fail "--help printed no usage"
 record check_help passed
 check launch --smoke-launch $mem -- 'window ready .*first_frame_painted=true'
 record launch_diagnostics "$(grep -o 'window ready (.*)' "$logs/launch.log" | head -1)"
