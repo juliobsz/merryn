@@ -463,6 +463,7 @@ impl AppState {
     pub(crate) fn reset_project_tools(&mut self) {
         self.listeners.reset();
         self.proxy = ProxySettingsState::default();
+        self.automation = super::automation::AutomationState::default();
     }
 
     /// Loads per-project proxy and automation state after a project job,
@@ -471,9 +472,11 @@ impl AppState {
         self.listeners.reset();
         if self.core.project_info().is_none() {
             self.proxy = ProxySettingsState::default();
+            self.automation = super::automation::AutomationState::default();
             return;
         }
         self.load_proxy_settings();
+        self.load_automation(cx);
         if !self.quit_requested {
             self.auto_start_listeners(cx);
         }

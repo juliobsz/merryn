@@ -28,13 +28,17 @@
 //! - `scope`: scope rules;
 //! - `filters`: saved history filters;
 //! - `backup`: backup and restore;
-//! - `send_to`: the "Send to" bus between pages.
+//! - `send_to`: the "Send to" bus between pages;
+//! - `automation`: scripts, workflows, plugins and their proxy hook;
+//! - `files`: the wordlist file manager.
 
 pub(crate) mod annotate;
+pub(crate) mod automation;
 pub(crate) mod backup;
 pub(crate) mod capture;
 pub(crate) mod export;
 pub(crate) mod extras;
+pub(crate) mod files;
 pub(crate) mod filters;
 pub(crate) mod history;
 pub(crate) mod inspect;
@@ -117,6 +121,8 @@ pub struct AppState {
     pending_updated_ids: HashSet<ExchangeId>,
     pub(crate) listeners: capture::Listeners,
     pub(crate) proxy: proxy_settings::ProxySettingsState,
+    pub(crate) automation: automation::AutomationState,
+    pub(crate) files: files::FilesState,
     pub(crate) inspect_form: inspect::InspectForm,
     pub(crate) inspect_error: Option<String>,
     pub(crate) inspect_selected: Option<inspect::InspectIndicator>,
@@ -193,6 +199,8 @@ impl AppState {
             pending_updated_ids: HashSet::new(),
             listeners: capture::Listeners::default(),
             proxy: proxy_settings::ProxySettingsState::default(),
+            automation: automation::AutomationState::default(),
+            files: files::FilesState::default(),
             inspect_form: inspect::InspectForm::default(),
             inspect_error: None,
             inspect_selected: None,
