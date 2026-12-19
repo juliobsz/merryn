@@ -33,6 +33,7 @@
 //! - `files`: the wordlist file manager.
 
 pub(crate) mod annotate;
+pub(crate) mod assistant;
 pub(crate) mod automation;
 pub(crate) mod backup;
 pub(crate) mod capture;
@@ -43,10 +44,12 @@ pub(crate) mod files;
 pub(crate) mod filters;
 pub(crate) mod history;
 pub(crate) mod inspect;
+pub(crate) mod integrations;
 pub(crate) mod intercept;
 pub(crate) mod match_replace;
 pub(crate) mod message;
 pub(crate) mod organizer;
+pub(crate) mod profiles;
 pub(crate) mod proxy_settings;
 pub(crate) mod replay;
 pub(crate) mod scope;
@@ -153,6 +156,9 @@ pub struct AppState {
     pub(crate) inbox: send_to::Inbox,
     pub(crate) replay: replay::ReplayState,
     pub(crate) environment: environment::EnvironmentState,
+    pub(crate) assistant: assistant::AssistantState,
+    pub(crate) integrations: integrations::IntegrationsState,
+    pub(crate) profiles: profiles::ProfileState,
     pub(crate) settings: Settings,
     // --- lifecycle --------------------------------------------------------
     startup_pending: bool,
@@ -241,6 +247,9 @@ impl AppState {
             inbox: send_to::Inbox::default(),
             replay: replay::ReplayState::default(),
             environment: environment::EnvironmentState::default(),
+            assistant: assistant::AssistantState::default(),
+            integrations: integrations::IntegrationsState::default(),
+            profiles: profiles::ProfileState::default(),
             settings,
             startup_pending: false,
             startup_failed: false,
@@ -546,6 +555,8 @@ impl AppState {
         // Tool state writes through the project file, so save it first.
         self.reset_replay();
         self.reset_environments();
+        self.reset_assistant();
+        self.reset_integrations();
         let previous_project = self.core.project_info().map(|info| info.id.clone());
         let requested_path = match &action {
             ProjectAction::Create(path) | ProjectAction::Open(path) => Some(path.clone()),
@@ -617,6 +628,7 @@ impl AppState {
                     this.load_saved_filters(cx);
                     this.load_environments();
                     this.load_replay();
+                    this.load_assistant();
                     this.start_browse(cx);
                     if let Some(info) = this.core.project_info() {
                         let path = info.path.clone();

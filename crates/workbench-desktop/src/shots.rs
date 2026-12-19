@@ -100,7 +100,7 @@ impl Harness {
             out: out_dir(),
             theme: match theme {
                 ThemePreference::Dark => "dark",
-                ThemePreference::Light => "light",
+                ThemePreference::Light | ThemePreference::System => "light",
             },
         };
         this.settle_until(|s| s.project_open() && !s.history_loading());

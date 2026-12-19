@@ -8,14 +8,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::theme;
-use crate::pages::PAGES;
+use crate::pages::{PAGES, PageId};
 use crate::state::AppState;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One palette command.
 pub struct Entry {
+    /// Stable id for shortcuts (`project.new`, `page.http-history`, …).
+    pub id: SharedString,
     pub label: SharedString,
+    /// Default window-wide keystrokes (see `shell::keymap`).
+    pub default_keys: Vec<&'static str>,
     pub icon: gpui_kit::assets::IconName,
     pub keywords: Vec<SharedString>,
     pub run: Run,
@@ -28,13 +32,17 @@ pub struct Group {
 }
 
 fn action(
+    id: &'static str,
     label: &'static str,
     icon: gpui_kit::assets::IconName,
+    keys: &[&'static str],
     keywords: &[&'static str],
     run: impl Fn(&mut AppState, &mut Context<AppState>) + 'static,
 ) -> Entry {
     Entry {
+        id: id.into(),
         label: label.into(),
+        default_keys: keys.to_vec(),
         icon,
         keywords: keywords.iter().map(|k| SharedString::from(*k)).collect(),
         run: Rc::new(move |_, cx| {
@@ -50,7 +58,15 @@ pub fn groups() -> Vec<Group> {
         .iter()
         .map(|meta| {
             let id = meta.id;
+            let keys = match id {
+                PageId::Dashboard => vec![crate::secondary!("1")],
+                PageId::History => vec![crate::secondary!("2")],
+                PageId::Proxy => vec![crate::secondary!("3")],
+                _ => vec![],
+            };
             Entry {
+                id: format!("page.{}", id.slug()).into(),
+                default_keys: keys,
                 label: format!("Go to {}", meta.title).into(),
                 icon: meta.icon,
                 keywords: vec![meta.summary.into(), meta.group.label().into()],
@@ -61,37 +77,57 @@ pub fn groups() -> Vec<Group> {
         })
         .collect();
     let actions = vec![
-        action("New project…", IconName::Plus, &["create"], |s, cx| {
-            s.prompt_new_project(cx)
-        }),
         action(
+            "project.new",
+            "New project…",
+            IconName::Plus,
+            &[crate::secondary!("n")],
+            &["create"],
+            |s, cx| s.prompt_new_project(cx),
+        ),
+        action(
+            "project.open",
             "Open project…",
             IconName::FolderOpen,
+            &[crate::secondary!("o")],
             &["load"],
             |s, cx| s.prompt_open_project(cx),
         ),
-        action("Close project", IconName::X, &[], |s, cx| {
-            s.close_project(cx)
-        }),
         action(
+            "project.close",
+            "Close project",
+            IconName::X,
+            &[crate::secondary!("shift-w")],
+            &[],
+            |s, cx| s.close_project(cx),
+        ),
+        action(
+            "project.backup",
             "Back up project…",
             IconName::Archive,
+            &[crate::secondary!("shift-b")],
             &["backup", "copy"],
             |s, cx| s.prompt_backup(cx),
         ),
         action(
+            "project.restore",
             "Restore backup…",
             IconName::ArchiveRestore,
+            &[crate::secondary!("shift-r")],
             &["restore"],
             |s, cx| s.prompt_restore(cx),
         ),
         action(
+            "capture.toggle",
             "Start or stop the proxy",
             IconName::Radio,
+            &[crate::secondary!("shift-c")],
             &["capture", "listener", "toggle"],
             |s, cx| s.toggle_capture(cx),
         ),
         Entry {
+            id: "history.export".into(),
+            default_keys: vec![crate::secondary!("shift-e")],
             label: "Export marked exchanges…".into(),
             icon: IconName::FileDown,
             keywords: vec!["export".into(), "json".into(), "csv".into()],
@@ -100,6 +136,8 @@ pub fn groups() -> Vec<Group> {
             }),
         },
         Entry {
+            id: "history.filter".into(),
+            default_keys: vec![crate::secondary!("l")],
             label: "Filter HTTP history".into(),
             icon: IconName::ListFilter,
             keywords: vec!["search".into(), "query".into()],
@@ -108,12 +146,16 @@ pub fn groups() -> Vec<Group> {
             }),
         },
         Entry {
+            id: "theme.toggle".into(),
+            default_keys: vec![],
             label: "Toggle light and dark theme".into(),
             icon: IconName::Palette,
             keywords: vec!["appearance".into(), "dark".into(), "light".into()],
             run: Rc::new(|window, cx| theme::toggle(Some(window), cx)),
         },
         Entry {
+            id: "sidebar.toggle".into(),
+            default_keys: vec![crate::secondary!("b")],
             label: "Toggle sidebar".into(),
             icon: IconName::PanelLeft,
             keywords: vec!["collapse".into(), "navigation".into()],
@@ -143,6 +185,8 @@ pub fn dynamic_groups(cx: &App) -> Vec<Group> {
     let entries = commands
         .into_iter()
         .map(|(id, plugin, action)| Entry {
+            id: format!("plugin.{id}.{action}").into(),
+            default_keys: vec![],
             label: format!("{plugin}: {action}").into(),
             icon: gpui_kit::assets::IconName::Puzzle,
             keywords: vec!["plugin".into(), id.clone().into()],
@@ -190,6 +234,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             command = command.group(CommandGroup::new().label(group.label).items(
                 group.entries.iter().map(|e| {
                     CommandItem::new()
+                        .action(Box::new(super::keymap::RunCommand(e.id.clone())))
                         .label(e.label.clone())
                         .icon(Icon::new(e.icon))
                         .keywords(e.keywords.clone())
