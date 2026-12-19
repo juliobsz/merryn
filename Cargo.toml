@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/workbench-core",
     "crates/workbench-desktop",
+    "crates/workbench-server",
 ]
 
 [workspace.package]
