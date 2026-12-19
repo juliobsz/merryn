@@ -26,6 +26,7 @@ pub mod projects;
 pub mod proxy;
 pub mod scope;
 pub mod settings;
+pub mod websockets;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{AnyView, App, Window};
@@ -193,7 +194,7 @@ pub static PAGES: &[PageMeta] = &[
         Proxy,
         Cable,
         "Captured WebSocket connections and messages",
-        placeholder::build,
+        websockets::build,
         [
             "Connections and frames per message",
             "Text, binary and close frames",

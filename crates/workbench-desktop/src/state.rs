@@ -39,6 +39,7 @@ pub(crate) mod message;
 pub(crate) mod scope;
 pub(crate) mod send_to;
 pub(crate) mod trust;
+pub(crate) mod websockets;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
