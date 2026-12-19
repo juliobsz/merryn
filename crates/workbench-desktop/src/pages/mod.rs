@@ -21,11 +21,15 @@
 
 pub mod dashboard;
 pub mod history;
+pub mod logger;
+pub mod organizer;
 pub mod placeholder;
 pub mod projects;
 pub mod proxy;
 pub mod scope;
+pub mod search;
 pub mod settings;
+pub mod sitemap;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{AnyView, App, Window};
@@ -45,6 +49,7 @@ pub enum PageId {
     Automate,
     Scope,
     Sitemap,
+    Organizer,
     Search,
     Scanner,
     Discovery,
@@ -219,12 +224,7 @@ pub static PAGES: &[PageMeta] = &[
         Proxy,
         ScrollText,
         "Traffic from every tool, including plugins",
-        placeholder::build,
-        [
-            "Requests sent by replay, scanner and fuzzer",
-            "Per-tool source column",
-            "Same filters as HTTP history"
-        ]
+        logger::build
     ),
     page!(
         Replay,
@@ -261,16 +261,20 @@ pub static PAGES: &[PageMeta] = &[
         scope::build
     ),
     page!(
+        Organizer,
+        "Organizer",
+        Target,
+        FolderOpen,
+        "Collections of exchanges with notes",
+        organizer::build
+    ),
+    page!(
         Sitemap,
         "Sitemap",
         Target,
         Network,
         "Discovered hosts, folders and endpoints as a tree",
-        placeholder::build,
-        [
-            "Tree of hosts, folders and endpoints",
-            "Sitemap comparison between users"
-        ]
+        sitemap::build
     ),
     page!(
         Search,
@@ -278,12 +282,7 @@ pub static PAGES: &[PageMeta] = &[
         Target,
         Search,
         "Search all project traffic by text or regex",
-        placeholder::build,
-        [
-            "Text and regex search over headers and bodies",
-            "Query language with saved filters",
-            "Custom columns"
-        ]
+        search::build
     ),
     page!(
         Scanner,
