@@ -99,7 +99,7 @@ jobs:
       - name: Smoke launch desktop window
         timeout-minutes: 5
         run: |
-          exe=./target/debug/workbench-desktop
+          exe=./target/debug/merryn
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a -s "-screen 0 1920x1080x24" "$exe" --smoke-launch
           else
@@ -109,7 +109,7 @@ jobs:
       - name: Smoke desktop project create and reopen
         timeout-minutes: 5
         run: |
-          exe=./target/debug/workbench-desktop
+          exe=./target/debug/merryn
           launch() {
             if [ "$RUNNER_OS" = "Linux" ]; then
               xvfb-run -a -s "-screen 0 1920x1080x24" "$exe" "$@"
@@ -139,7 +139,7 @@ jobs:
           # Keep the desktop exit status through `tee` explicitly, independent
           # of the step's default shell options.
           set -euo pipefail
-          exe=./target/debug/workbench-desktop
+          exe=./target/debug/merryn
           launch() {
             if [ "$RUNNER_OS" = "Linux" ]; then
               xvfb-run -a -s "-screen 0 1920x1080x24" "$exe" "$@"
@@ -188,7 +188,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          exe=./target/debug/workbench-desktop
+          exe=./target/debug/merryn
           launch() {
             if [ "$RUNNER_OS" = "Linux" ]; then
               xvfb-run -a -s "-screen 0 1920x1080x24" "$exe" "$@"
@@ -223,7 +223,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          exe=./target/debug/workbench-desktop
+          exe=./target/debug/merryn
           launch() {
             if [ "$RUNNER_OS" = "Linux" ]; then
               xvfb-run -a -s "-screen 0 1920x1080x24" "$exe" "$@"
@@ -261,7 +261,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          exe=./target/debug/workbench-desktop
+          exe=./target/debug/merryn
           dir="$RUNNER_TEMP/m31-smoke"
           mkdir -p "$dir"
           project="$dir/trust.wbproj"
@@ -545,7 +545,7 @@ jobs:
           fi
           archive=$(awk 'NR == 1 { print $2 }' "${sums[0]}")
           case "$archive" in
-            workbench-desktop-*-"$expected") ;;
+            merryn-*-"$expected") ;;
             *) echo "checksum names $archive, expected *-$expected" >&2; exit 1 ;;
           esac
           [ -f "$archive" ]

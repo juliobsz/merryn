@@ -4,7 +4,7 @@
 #   packaging/build-package.sh <output-dir>
 #
 # Windows (Git Bash), macOS and Linux. Writes into <output-dir>:
-#   workbench-desktop-<version>-<commit>-<target>.zip|.tar.gz
+#   merryn-<version>-<commit>-<target>.zip|.tar.gz
 #   the same name + .sha256, and BUILD-INFO-<target>.txt
 #
 # The package is for internal installation testing only: it is unsigned,
@@ -33,9 +33,9 @@ dirty=$(git status --porcelain --untracked-files=no -- crates Cargo.toml Cargo.l
 [ -n "$host" ] && [ -n "$version" ] && [ -n "$format" ]
 
 case "$host" in
-  *-windows-*) platform=windows; ext=zip; exe_name=workbench-desktop.exe ;;
-  *-apple-darwin) platform=macos; ext=zip; exe_name=workbench-desktop ;;
-  *-linux-*) platform=linux; ext=tar.gz; exe_name=workbench-desktop ;;
+  *-windows-*) platform=windows; ext=zip; exe_name=merryn.exe ;;
+  *-apple-darwin) platform=macos; ext=zip; exe_name=merryn ;;
+  *-linux-*) platform=linux; ext=tar.gz; exe_name=merryn ;;
   *) echo "unsupported host $host" >&2; exit 1 ;;
 esac
 
@@ -88,7 +88,7 @@ if leaks:
 print("binary names no build-machine source or Cargo home path")
 PY
 
-name="workbench-desktop-$version-$short-$host"
+name="merryn-$version-$short-$host"
 stage="$out/stage-$host"
 rm -rf "$stage"
 mkdir -p "$stage/$name"
@@ -104,7 +104,7 @@ case "$platform" in
     chmod 0755 "$pkg/bin/$exe_name"
     ;;
   macos)
-    app="$pkg/Workbench Internal Test.app"
+    app="$pkg/Merryn.app"
     mkdir -p "$app/Contents/MacOS"
     cp "$binary" "$app/Contents/MacOS/$exe_name"
     chmod 0755 "$app/Contents/MacOS/$exe_name"
@@ -116,7 +116,8 @@ case "$platform" in
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>$exe_name</string>
   <key>CFBundleIdentifier</key><string>invalid.workbench.internal-test</string>
-  <key>CFBundleName</key><string>Workbench Internal Test</string>
+  <key>CFBundleName</key><string>Merryn</string>
+  <key>CFBundleDisplayName</key><string>Merryn</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version+$short</string>
@@ -129,7 +130,7 @@ PLIST
 esac
 
 cat > "$pkg/INTERNAL-TEST-PACKAGE.txt" <<NOTE
-Internal test package of the HTTP inspection workbench desktop app.
+Internal test package of the Merryn desktop app.
 
 Not a release. It is unsigned and not notarized, no open-source license has
 been selected, and dependency notices are not included. Do not publish or
@@ -155,7 +156,7 @@ toolchain: $rustc_version
 profile: release, symbols stripped, source paths remapped
 archiver: $("$py" -I -c 'import sys, zlib; print(f"python {sys.version.split()[0]}, zlib {zlib.ZLIB_RUNTIME_VERSION}")')
 project_format_version: $format
-binary: $(case $platform in windows) echo "$exe_name";; linux) echo "bin/$exe_name";; macos) echo "Workbench Internal Test.app/Contents/MacOS/$exe_name";; esac)
+binary: $(case $platform in windows) echo "$exe_name";; linux) echo "bin/$exe_name";; macos) echo "Merryn.app/Contents/MacOS/$exe_name";; esac)
 binary_bytes: $(wc -c < "$binary" | tr -d ' ')
 signed: no
 INFO

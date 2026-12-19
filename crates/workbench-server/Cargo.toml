@@ -3,7 +3,11 @@ name = "workbench-server"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Headless HTTP inspection workbench and MCP server."
+description = "Headless Merryn server: REST API and MCP."
+
+[[bin]]
+name = "merryn-server"
+path = "src/main.rs"
 
 [dependencies]
 hex = "0.4.3"

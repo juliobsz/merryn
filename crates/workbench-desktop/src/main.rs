@@ -200,7 +200,7 @@ where
 }
 
 fn usage() -> &'static str {
-    "Usage: workbench-desktop [--create <path> | --open <path>] [--smoke-launch [--smoke-row <n>] [--smoke-capture | --smoke-interrupt | --smoke-inspect | --smoke-trust | --smoke-trust-reopen | --smoke-trust-missing]] [--help]\n\n\
+    "Usage: merryn [--create <path> | --open <path>] [--smoke-launch [--smoke-row <n>] [--smoke-capture | --smoke-interrupt | --smoke-inspect | --smoke-trust | --smoke-trust-reopen | --smoke-trust-missing]] [--help]\n\n\
      Options:\n  \
      --create <path>           Create a new project at <path> and open it.\n  \
      --open <path>             Open the existing project at <path>.\n  \
@@ -289,6 +289,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx: &mut App| {
             init_app(&settings, cx);
+            shell::install_app_menu(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             state::AppState::install(store, settings, project, cx);
 
