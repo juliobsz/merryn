@@ -119,6 +119,18 @@ pub(crate) async fn smoke_inspect(
         fail!("could not write the public roots files");
     }
 
+    // The engine inspects every CONNECT host by default; the unselected
+    // origin is put on the pass-through list so it stays opaque.
+    let pass_through = view.update(cx, |this, _| {
+        let engine = this.core.engine().ok()?;
+        let mut settings = engine.settings();
+        settings.pass_through = vec!["127.0.0.1".to_string()];
+        engine.apply_settings(settings).ok()
+    });
+    if !matches!(pass_through, Ok(Some(()))) {
+        fail!("could not configure the pass-through host");
+    }
+
     // 2. Fill the form and start with the toolbar toggle.
     fill_and_start(&view, cx, origin.addr().to_string(), &roots_path);
     if !wait_until(&view, cx, limit, |this| {
