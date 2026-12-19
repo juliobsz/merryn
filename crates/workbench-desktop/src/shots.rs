@@ -143,6 +143,29 @@ impl Harness {
 /// Stages content that makes `page` worth looking at.
 fn prepare_page(h: &mut Harness, page: PageId) {
     match page {
+        PageId::Decoder | PageId::Comparer | PageId::Jwt => {
+            use crate::pages::{comparer::ComparerPage, decoder::DecoderPage, jwt::JwtPage};
+            h.show(page);
+            h.cx.update_window(h.window, |_, window, cx| {
+                let view = h.shell.read(cx).page_view(page).unwrap().clone();
+                match page {
+                    PageId::Decoder => view
+                        .downcast::<DecoderPage>()
+                        .unwrap()
+                        .update(cx, |p, cx| p.example(window, cx)),
+                    PageId::Comparer => view
+                        .downcast::<ComparerPage>()
+                        .unwrap()
+                        .update(cx, |p, cx| p.example(window, cx)),
+                    PageId::Jwt => view
+                        .downcast::<JwtPage>()
+                        .unwrap()
+                        .update(cx, |p, cx| p.example(window, cx)),
+                    _ => unreachable!(),
+                }
+            })
+            .unwrap();
+        }
         PageId::History => {
             // Select the JSON login exchange and mark two rows for export.
             h.state(|s, cx| s.show_history_rows(0..40, cx));
