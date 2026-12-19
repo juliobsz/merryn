@@ -329,6 +329,7 @@ impl ReplayState {
         Some((ix, &session.history[ix]))
     }
 
+    #[cfg(test)]
     pub(crate) fn collection_name(&self, id: &str) -> Option<&str> {
         self.workspace
             .collections
@@ -340,8 +341,7 @@ impl ReplayState {
     fn next_id(&mut self, prefix: &str) -> String {
         self.workspace.next += 1;
         let mut id = format!("{prefix}{}", self.workspace.next);
-        while self.session(&id).is_some() || self.workspace.collections.iter().any(|c| c.id == id)
-        {
+        while self.session(&id).is_some() || self.workspace.collections.iter().any(|c| c.id == id) {
             self.workspace.next += 1;
             id = format!("{prefix}{}", self.workspace.next);
         }
@@ -450,8 +450,8 @@ pub fn prepare_request(
     if settings.raw {
         return Ok(crlf_head(text));
     }
-    let mut request = ParsedRequest::parse(text)
-        .map_err(|err| format!("The request can't be parsed: {err}."))?;
+    let mut request =
+        ParsedRequest::parse(text).map_err(|err| format!("The request can't be parsed: {err}."))?;
     if request.headers.get("host").is_none() {
         request
             .headers
@@ -604,9 +604,7 @@ async fn settle<F: std::future::Future + Unpin>(future: F, _: &AsyncApp) -> F::O
 async fn settle<F: std::future::Future + Unpin>(mut future: F, cx: &AsyncApp) -> F::Output {
     loop {
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        if let std::task::Poll::Ready(value) =
-            std::pin::Pin::new(&mut future).poll(&mut context)
-        {
+        if let std::task::Poll::Ready(value) = std::pin::Pin::new(&mut future).poll(&mut context) {
             return value;
         }
         cx.background_executor()
@@ -621,9 +619,9 @@ fn name_for(request: &str) -> Option<String> {
     let mut parts = line.split_whitespace();
     let method = parts.next()?;
     let target = parts.next().unwrap_or("/");
-    let path = target
-        .split_once("://")
-        .map_or(target, |(_, rest)| rest.find('/').map_or("/", |i| &rest[i..]));
+    let path = target.split_once("://").map_or(target, |(_, rest)| {
+        rest.find('/').map_or("/", |i| &rest[i..])
+    });
     let path = path.split('?').next().unwrap_or(path);
     let mut name = format!("{method} {path}");
     if name.chars().count() > 48 {
@@ -640,11 +638,7 @@ pub struct CurlImportError {
 }
 
 fn describe_curl_error(err: &CurlError, input: &str) -> CurlImportError {
-    let find = |needle: &str| {
-        input
-            .find(needle)
-            .map(|start| start..start + needle.len())
-    };
+    let find = |needle: &str| input.find(needle).map(|start| start..start + needle.len());
     match err {
         CurlError::Tokenize { position, message } => {
             let pos = (*position).min(input.len());
@@ -697,7 +691,8 @@ pub(crate) struct NewSession {
     pub origin_exchange_id: Option<i64>,
 }
 
-pub(crate) const BLANK_REQUEST: &str = "GET / HTTP/1.1\nHost: example.com\nUser-Agent: workbench\nAccept: */*\n\n";
+pub(crate) const BLANK_REQUEST: &str =
+    "GET / HTTP/1.1\nHost: example.com\nUser-Agent: workbench\nAccept: */*\n\n";
 
 impl AppState {
     /// Reads the project's sessions, sends, layout and cookie jar.
@@ -744,8 +739,7 @@ impl AppState {
         sessions.sort_by_key(|s| (position(&s.id), s.created_ms));
         for s in &mut sessions {
             s.history.sort_by_key(|e| e.seq);
-            if s
-                .collection
+            if s.collection
                 .as_ref()
                 .is_some_and(|c| !workspace.collections.iter().any(|w| &w.id == c))
             {
@@ -815,10 +809,20 @@ impl AppState {
             }
         };
         for id in std::mem::take(&mut replay.deleted_sessions) {
-            note(store.delete(SESSIONS, &id).map(drop).map_err(|e| e.to_string()));
+            note(
+                store
+                    .delete(SESSIONS, &id)
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+            );
         }
         for doc in std::mem::take(&mut replay.deleted_sends) {
-            note(store.delete(SENDS, &doc).map(drop).map_err(|e| e.to_string()));
+            note(
+                store
+                    .delete(SENDS, &doc)
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+            );
         }
         for id in std::mem::take(&mut replay.dirty_sessions) {
             if let Some(session) = replay.sessions.iter().find(|s| s.id == id) {
@@ -942,8 +946,7 @@ impl AppState {
         command: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, CurlImportError> {
-        let parsed =
-            curl::parse_curl(command).map_err(|err| describe_curl_error(&err, command))?;
+        let parsed = curl::parse_curl(command).map_err(|err| describe_curl_error(&err, command))?;
         let request = editor_text(&String::from_utf8_lossy(&parsed.raw));
         let target = TargetSpec {
             tls: parsed.target.tls,
@@ -1089,7 +1092,9 @@ impl AppState {
         let session = replay.sessions.remove(ix);
         replay.runtime.remove(id);
         replay.dirty_sessions.remove(id);
-        replay.new_sends.retain(|(doc, _)| !doc.starts_with(&format!("{id}:")));
+        replay
+            .new_sends
+            .retain(|(doc, _)| !doc.starts_with(&format!("{id}:")));
         replay.deleted_sends.extend(
             session
                 .history
@@ -1246,7 +1251,9 @@ impl AppState {
             return;
         };
         let len = self.replay.session(id).map_or(0, |s| s.history.len());
-        let next = current.saturating_add_signed(delta).min(len.saturating_sub(1));
+        let next = current
+            .saturating_add_signed(delta)
+            .min(len.saturating_sub(1));
         if next != current {
             self.replay_show_entry(id, next, cx);
         }
@@ -1272,7 +1279,8 @@ impl AppState {
     /// Selects `exchange_id` in HTTP History when its row is loaded.
     pub fn replay_reveal_exchange(&mut self, exchange_id: i64, cx: &mut Context<Self>) {
         let id = ExchangeId::from_i64(exchange_id);
-        let row = (0..self.history_len()).find(|r| self.history_row(*r).is_some_and(|s| s.id == id));
+        let row =
+            (0..self.history_len()).find(|r| self.history_row(*r).is_some_and(|s| s.id == id));
         match row {
             Some(row) => {
                 self.select_row(row, cx);
@@ -1305,7 +1313,11 @@ impl AppState {
         ]
         .map(|f| env.substitute(f.as_bytes()));
         let mut unknown: Vec<String> = Vec::new();
-        for u in request.unknown.iter().chain(fields.iter().flat_map(|f| &f.unknown)) {
+        for u in request
+            .unknown
+            .iter()
+            .chain(fields.iter().flat_map(|f| &f.unknown))
+        {
             if !unknown.contains(&u.name) {
                 unknown.push(u.name.clone());
             }
@@ -1398,7 +1410,12 @@ impl AppState {
                 if settings.cookie_jar {
                     let jar_wire = this
                         .update(cx, |this, _| {
-                            with_jar_cookies(&this.replay.jar, &next_target, next_wire.clone(), false)
+                            with_jar_cookies(
+                                &this.replay.jar,
+                                &next_target,
+                                next_wire.clone(),
+                                false,
+                            )
                         })
                         .ok();
                     if let Some(w) = jar_wire {
@@ -1504,9 +1521,9 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::{
-        CookieJar, ParsedRequest, SendEntry, SendOutcome, SendSettings, Target, TargetSpec, crlf_head,
-        curl, describe_curl_error, ingest_cookies, name_for, next_redirect, prepare_request,
-        resolve_target, send_doc_id, with_jar_cookies,
+        CookieJar, ParsedRequest, SendEntry, SendOutcome, SendSettings, Target, TargetSpec,
+        crlf_head, curl, describe_curl_error, ingest_cookies, name_for, next_redirect,
+        prepare_request, resolve_target, send_doc_id, with_jar_cookies,
     };
 
     fn target() -> Target {
@@ -1530,7 +1547,10 @@ mod tests {
             b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 99\r\n\r\nline1\nline2"
         );
         // Existing CRLF stays as it is.
-        assert_eq!(crlf_head(b"GET / HTTP/1.1\r\n\r\n"), b"GET / HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            crlf_head(b"GET / HTTP/1.1\r\n\r\n"),
+            b"GET / HTTP/1.1\r\n\r\n"
+        );
     }
 
     #[test]
@@ -1558,7 +1578,10 @@ mod tests {
     fn targets_validate_ports_and_hosts() {
         let t = resolve_target(true, " a.test ", "", "sni.test").unwrap();
         assert_eq!((t.port, t.sni.as_deref()), (443, Some("sni.test")));
-        assert_eq!(resolve_target(false, "[::1]", "8080", "").unwrap().host, "::1");
+        assert_eq!(
+            resolve_target(false, "[::1]", "8080", "").unwrap().host,
+            "::1"
+        );
         assert!(resolve_target(false, "", "80", "").is_err());
         assert!(resolve_target(false, "a", "70000", "").is_err());
         assert!(resolve_target(false, "a/b", "80", "").is_err());
@@ -1566,13 +1589,20 @@ mod tests {
 
     #[test]
     fn redirects_switch_method_and_drop_credentials_across_hosts() {
-        let wire = b"POST /login HTTP/1.1\r\nHost: a.test\r\nCookie: s=1\r\nContent-Length: 3\r\n\r\nabc";
+        let wire =
+            b"POST /login HTTP/1.1\r\nHost: a.test\r\nCookie: s=1\r\nContent-Length: 3\r\n\r\nabc";
         let t = Target::new("a.test", 80, false);
         let resp = b"HTTP/1.1 302 Found\r\nLocation: /home?x=1\r\n\r\n";
         let (next, bytes) = next_redirect(&t, wire, resp).unwrap();
-        assert_eq!((next.host.as_str(), next.port, next.tls), ("a.test", 80, false));
+        assert_eq!(
+            (next.host.as_str(), next.port, next.tls),
+            ("a.test", 80, false)
+        );
         let req = ParsedRequest::parse(&bytes).unwrap();
-        assert_eq!((req.method.as_str(), req.target.as_str()), ("GET", "/home?x=1"));
+        assert_eq!(
+            (req.method.as_str(), req.target.as_str()),
+            ("GET", "/home?x=1")
+        );
         assert!(req.body.is_empty());
         assert_eq!(req.headers.get("cookie"), Some("s=1"));
         let resp = b"HTTP/1.1 307 Temporary\r\nLocation: https://b.test:8443/x\r\n\r\n";
@@ -1600,7 +1630,10 @@ mod tests {
         let out = with_jar_cookies(&jar, &t, wire.clone(), false);
         let req = ParsedRequest::parse(&out).unwrap();
         let cookie = req.headers.get("cookie").unwrap();
-        assert!(cookie.contains("sid=abc") && cookie.contains("theme=dark"), "{cookie}");
+        assert!(
+            cookie.contains("sid=abc") && cookie.contains("theme=dark"),
+            "{cookie}"
+        );
         // An explicit cookie wins; others are appended.
         let wire = b"GET /app HTTP/1.1\r\nHost: a.test\r\nCookie: sid=mine\r\n\r\n".to_vec();
         let out = with_jar_cookies(&jar, &t, wire, false);
@@ -1621,7 +1654,10 @@ mod tests {
         );
         let err = curl::parse_curl("curl 'https://a.test").unwrap_err();
         let described = describe_curl_error(&err, "curl 'https://a.test");
-        assert!(described.message.starts_with("Line 1, column"), "{described:?}");
+        assert!(
+            described.message.starts_with("Line 1, column"),
+            "{described:?}"
+        );
         assert!(described.range.is_some());
     }
 

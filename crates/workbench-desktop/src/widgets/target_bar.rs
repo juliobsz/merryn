@@ -55,17 +55,6 @@ impl TargetSpec {
             sni: String::new(),
         })
     }
-
-    /// `https://host:port` as shown in tabs and lists.
-    pub fn label(&self) -> String {
-        let scheme = if self.tls { "https" } else { "http" };
-        let default = if self.tls { "443" } else { "80" };
-        if self.port.trim() == default || self.port.trim().is_empty() {
-            format!("{scheme}://{}", self.host)
-        } else {
-            format!("{scheme}://{}:{}", self.host, self.port.trim())
-        }
-    }
 }
 
 pub enum TargetBarEvent {
@@ -127,10 +116,6 @@ impl TargetBar {
         }
     }
 
-    pub fn target(&self) -> &TargetSpec {
-        &self.spec
-    }
-
     /// Shows `spec`; does nothing when it is what the bar already holds.
     pub fn set_target(&mut self, spec: &TargetSpec, window: &mut Window, cx: &mut Context<Self>) {
         if &self.spec == spec {
@@ -187,20 +172,23 @@ impl Render for TargetBar {
             )
             .child(
                 div().flex_1().min_w(px(160.)).child(
-                    Input::new(&self.host)
+                    Input::new(&self.host).small().prefix(
+                        Icon::new(if self.spec.tls {
+                            gpui_kit::assets::IconName::Lock
+                        } else {
+                            gpui_kit::assets::IconName::Globe
+                        })
                         .small()
-                        .prefix(
-                            Icon::new(if self.spec.tls {
-                                gpui_kit::assets::IconName::Lock
-                            } else {
-                                gpui_kit::assets::IconName::Globe
-                            })
-                            .small()
-                            .text_color(muted),
-                        ),
+                        .text_color(muted),
+                    ),
                 ),
             )
-            .child(div().w(px(76.)).flex_shrink_0().child(Input::new(&self.port).small()))
+            .child(
+                div()
+                    .w(px(76.))
+                    .flex_shrink_0()
+                    .child(Input::new(&self.port).small()),
+            )
             .when(self.spec.tls, |this| {
                 this.child(
                     div()
@@ -219,11 +207,12 @@ mod tests {
     #[test]
     fn urls_fill_scheme_host_and_port() {
         let spec = TargetSpec::from_url("https://shop.example.test/api/login").unwrap();
-        assert_eq!((spec.tls, spec.host.as_str(), spec.port.as_str()), (true, "shop.example.test", "443"));
-        assert_eq!(spec.label(), "https://shop.example.test");
+        assert_eq!(
+            (spec.tls, spec.host.as_str(), spec.port.as_str()),
+            (true, "shop.example.test", "443")
+        );
         let spec = TargetSpec::from_url("http://[::1]:8080/").unwrap();
         assert_eq!((spec.host.as_str(), spec.port.as_str()), ("::1", "8080"));
-        assert_eq!(spec.label(), "http://::1:8080");
         assert!(TargetSpec::from_url("ftp://a/").is_none());
     }
 }

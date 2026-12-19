@@ -15,6 +15,8 @@ use crate::state::AppState;
 use crate::state::replay::CurlImportError;
 use crate::widgets::{MessageKind, inline_message};
 
+type SaveName = dyn Fn(String, &mut Window, &mut App) -> bool;
+
 /// Asks for a name. `save` returns whether the dialog may close.
 pub fn prompt_name(
     window: &mut Window,
@@ -31,7 +33,7 @@ pub fn prompt_name(
         input.focus(window, cx);
         input.select_all(window, cx);
     });
-    let save: Rc<dyn Fn(String, &mut Window, &mut App) -> bool> = Rc::new(save);
+    let save: Rc<SaveName> = Rc::new(save);
     let submit = {
         let (input, save) = (input.clone(), save.clone());
         move |window: &mut Window, cx: &mut App| {

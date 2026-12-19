@@ -56,7 +56,7 @@ impl TableDelegate for VariablesDelegate {
     fn column(&self, col_ix: usize, _: &App) -> Column {
         match col_ix {
             0 => Column::new("name", "Name").width(px(220.)),
-            1 => Column::new("value", "Value").width(px(480.)),
+            1 => Column::new("value", "Value").width(px(540.)),
             2 => Column::new("secret", "Secret").width(px(80.)),
             _ => Column::new("actions", "").width(px(56.)),
         }
@@ -96,11 +96,18 @@ impl TableDelegate for VariablesDelegate {
                         .tooltip("Mask the value in the UI")
                         .on_click(move |checked, window, cx| {
                             let state = AppState::global(cx);
-                            let current = state.read(cx).environment.get(&env).and_then(|e| e.variables.get(row_ix).cloned());
+                            let current = state
+                                .read(cx)
+                                .environment
+                                .get(&env)
+                                .and_then(|e| e.variables.get(row_ix).cloned());
                             if let Some(mut variable) = current {
                                 variable.secret = *checked;
-                                row.value.update(cx, |v, cx| v.set_masked(*checked, window, cx));
-                                state.update(cx, |s, cx| s.env_set_variable(&env, row_ix, variable, cx));
+                                row.value
+                                    .update(cx, |v, cx| v.set_masked(*checked, window, cx));
+                                state.update(cx, |s, cx| {
+                                    s.env_set_variable(&env, row_ix, variable, cx)
+                                });
                             }
                         }),
                 )
@@ -326,9 +333,10 @@ impl EnvironmentPage {
                     menu.item(PopupMenuItem::new("Set active").on_click(move |_, _, cx| {
                         a.update(cx, |s, cx| s.env_set_active(Some(&n1), cx))
                     }))
-                    .item(PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
-                        rename_env(&r, &n2, window, cx)
-                    }))
+                    .item(
+                        PopupMenuItem::new("Rename…")
+                            .on_click(move |_, window, cx| rename_env(&r, &n2, window, cx)),
+                    )
                     .separator()
                     .item(
                         PopupMenuItem::new("Delete")
@@ -394,7 +402,6 @@ impl EnvironmentPage {
         });
         let theme = cx.theme();
         let (border, muted_fg, fg) = (theme.border, theme.muted_foreground, theme.foreground);
-        let mono = theme.mono_font_family.clone();
         let (rename_name, delete_name, active_name) = (name.clone(), name.clone(), name.clone());
         v_flex()
             .size_full()
@@ -499,7 +506,10 @@ impl EnvironmentPage {
                     })
                     .child(
                         div()
-                            .flex_1()
+                            // Header plus rows; long lists scroll.
+                            .h(px(if count == 0 { 220. } else { 33. + 30. * count as f32 + 2. }))
+                            .max_h_full()
+                            .flex_shrink(1.)
                             .min_h(px(120.))
                             .rounded_lg()
                             .border_1()
@@ -542,16 +552,7 @@ impl EnvironmentPage {
                                     .flex_1()
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child("Reference a variable as ")
-                                    .child(div().font_family(mono.clone()).child("{{name}}"))
-                                    .child(". Built-in helpers: ")
-                                    .child(div().font_family(mono).child(
-                                        "{{$uuid}} {{$timestamp}} {{$randomInt}}",
-                                    ))
-                                    .child(". Escape with a backslash: \\{{name}}.")
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_1(),
+                                    .child("Use a variable as {{name}} in a request, host or port. Built-in helpers: {{$uuid}}, {{$timestamp}}, {{$randomInt}}. Write \\{{name}} for literal braces."),
                             ),
                     ),
             )
@@ -561,9 +562,14 @@ impl EnvironmentPage {
 
 fn rename_env(state: &Entity<AppState>, name: &str, window: &mut Window, cx: &mut App) {
     let (state, old) = (state.clone(), name.to_string());
-    prompt_name(window, cx, "Rename environment", name, "Rename", move |text, _, cx| {
-        state.update(cx, |s, cx| s.env_rename(&old, &text, cx))
-    });
+    prompt_name(
+        window,
+        cx,
+        "Rename environment",
+        name,
+        "Rename",
+        move |text, _, cx| state.update(cx, |s, cx| s.env_rename(&old, &text, cx)),
+    );
 }
 
 impl Render for EnvironmentPage {
@@ -577,7 +583,9 @@ impl Render for EnvironmentPage {
             "Environment",
             match &active {
                 Some(a) => format!("Variables for {{{{name}}}} references in Replay. Active: {a}"),
-                None => "Variables for {{name}} references in Replay. No environment is active.".into(),
+                None => {
+                    "Variables for {{name}} references in Replay. No environment is active.".into()
+                }
             },
             cx,
         );
@@ -605,4 +613,3 @@ impl Render for EnvironmentPage {
             )
     }
 }
-

@@ -21,13 +21,13 @@ use crate::test_support::Fixture;
 use crate::widgets::target_bar::TargetSpec;
 
 /// A local HTTP origin answering every request with `respond(request)`.
-struct Origin {
-    addr: SocketAddr,
+pub(crate) struct Origin {
+    pub(crate) addr: SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl Origin {
-    fn start(respond: fn(&str) -> String) -> Self {
+    pub(crate) fn start(respond: fn(&str) -> String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind origin");
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -37,8 +37,7 @@ impl Origin {
                 let Ok(mut stream) = stream else { continue };
                 let mut data = Vec::new();
                 let mut buf = [0u8; 4096];
-                loop {
-                    let Ok(n) = stream.read(&mut buf) else { break };
+                while let Ok(n) = stream.read(&mut buf) {
                     if n == 0 {
                         break;
                     }
@@ -72,7 +71,7 @@ impl Origin {
     }
 }
 
-fn json_ok(request: &str) -> String {
+pub(crate) fn json_ok(request: &str) -> String {
     let body = format!(
         "{{\"ok\":true,\"path\":\"{}\"}}",
         request.split_whitespace().nth(1).unwrap_or("/")
@@ -113,7 +112,12 @@ fn replay_page(ui: &super::Ui, cx: &mut TestAppContext) -> Entity<ReplayPage> {
 }
 
 /// Creates a session aimed at `origin` with `request` (LF line endings).
-fn session_for(ui: &super::Ui, cx: &mut TestAppContext, origin: SocketAddr, request: &str) -> String {
+fn session_for(
+    ui: &super::Ui,
+    cx: &mut TestAppContext,
+    origin: SocketAddr,
+    request: &str,
+) -> String {
     let id = ui.state.update(cx, |s, cx| {
         let id = s.replay_new_session(cx);
         s.replay_set_target(
@@ -155,7 +159,9 @@ async fn send_reaches_a_local_origin_and_shows_the_response(cx: &mut TestAppCont
     );
 
     // Cmd/Ctrl+Enter in the request editor sends once.
-    let editor = page.read_with(cx, |p, cx| p.views[&id].request.read(cx).raw_state().clone());
+    let editor = page.read_with(cx, |p, cx| {
+        p.views[&id].request.read(cx).raw_state().clone()
+    });
     cx.update_window(ui.window, |_, window, cx| {
         editor.update(cx, |e, cx| e.focus(window, cx));
     })
@@ -168,7 +174,11 @@ async fn send_reaches_a_local_origin_and_shows_the_response(cx: &mut TestAppCont
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(requests[0].starts_with("POST /api/items HTTP/1.1\r\nHost: shop.test\r\n"));
     // Auto Content-Length fixed the declared length.
-    assert!(requests[0].contains("Content-Length: 12\r\n"), "{}", requests[0]);
+    assert!(
+        requests[0].contains("Content-Length: 12\r\n"),
+        "{}",
+        requests[0]
+    );
     assert!(requests[0].ends_with("{\"name\":\"x\"}"));
 
     let exchange = ui.state.read_with(cx, |s, _| {
@@ -184,7 +194,11 @@ async fn send_reaches_a_local_origin_and_shows_the_response(cx: &mut TestAppCont
         let message = response.message().expect("response shown");
         assert_eq!(message.start_line, "HTTP/1.1 200 OK");
         assert_eq!(message.header("content-type"), Some("application/json"));
-        assert!(response.pretty_text(cx).contains("\"path\": \"/api/items\""));
+        assert!(
+            response
+                .pretty_text(cx)
+                .contains("\"path\": \"/api/items\"")
+        );
     });
 
     // History navigation: a second send, then back to the first.
@@ -199,7 +213,13 @@ async fn send_reaches_a_local_origin_and_shows_the_response(cx: &mut TestAppCont
         let (ix, entry) = s.replay.shown_entry(&id).unwrap();
         assert_eq!(ix, 0);
         assert!(entry.request.starts_with("POST /api/items"));
-        assert!(s.replay.session(&id).unwrap().request.starts_with("POST /api/items"));
+        assert!(
+            s.replay
+                .session(&id)
+                .unwrap()
+                .request
+                .starts_with("POST /api/items")
+        );
     });
     page.read_with(cx, |p, cx| {
         let text = p.views[&id].request.read(cx).raw_text(cx);
@@ -252,7 +272,11 @@ async fn connection_errors_show_inline_and_redirects_and_cookies_follow(cx: &mut
     assert_eq!(requests.len(), 4, "{requests:?}");
     assert!(requests[1].starts_with("GET /final?from=start "));
     // The second send carries the cookie the first response set.
-    assert!(requests[2].contains("Cookie: sid=s3cr3t\r\n"), "{}", requests[2]);
+    assert!(
+        requests[2].contains("Cookie: sid=s3cr3t\r\n"),
+        "{}",
+        requests[2]
+    );
 }
 
 #[gpui_kit::test]
@@ -288,7 +312,11 @@ async fn send_to_from_history_opens_a_session_with_the_target(cx: &mut TestAppCo
             "POST /api/login HTTP/1.1"
         );
         assert_eq!(editor.tab(), crate::widgets::message_editor::EditorTab::Raw);
-        assert!(editor.raw_text(cx).contains("Content-Type: application/json"));
+        assert!(
+            editor
+                .raw_text(cx)
+                .contains("Content-Type: application/json")
+        );
     });
 }
 
@@ -298,7 +326,9 @@ async fn curl_import_creates_a_session_and_reports_errors(cx: &mut TestAppContex
     let _page = replay_page(&ui, cx);
     let err = ui
         .state
-        .update(cx, |s, cx| s.replay_import_curl("curl 'https://a.test/x", cx))
+        .update(cx, |s, cx| {
+            s.replay_import_curl("curl 'https://a.test/x", cx)
+        })
         .unwrap_err();
     assert!(err.message.contains("column"), "{err:?}");
     assert!(err.range.is_some());
@@ -314,11 +344,19 @@ async fn curl_import_creates_a_session_and_reports_errors(cx: &mut TestAppContex
     ui.state.read_with(cx, |s, _| {
         let session = s.replay.session(&id).unwrap();
         assert_eq!(
-            (session.target.tls, session.target.host.as_str(), session.target.port.as_str()),
+            (
+                session.target.tls,
+                session.target.host.as_str(),
+                session.target.port.as_str()
+            ),
             (true, "api.example.test", "8443")
         );
         assert!(session.settings.follow_redirects);
-        assert!(session.request.starts_with("POST /v1/items?x=1 HTTP/1.1\n"), "{}", session.request);
+        assert!(
+            session.request.starts_with("POST /v1/items?x=1 HTTP/1.1\n"),
+            "{}",
+            session.request
+        );
         assert!(session.request.contains("X-Token: abc\n"));
         assert!(session.request.ends_with("a=1&b=2"));
         // Copy as cURL round-trips through the parser.
@@ -372,7 +410,10 @@ async fn variables_substitute_at_send_and_unknown_ones_block_it(cx: &mut TestApp
         assert_eq!(table.delegate().rows.len(), 1);
         let row = &table.delegate().rows[0];
         assert_eq!(row.name.read(cx).value().as_ref(), "token");
-        assert!(row.value.read(cx).presentation().is_masked(), "secrets are masked");
+        assert!(
+            row.value.read(cx).presentation().is_masked(),
+            "secrets are masked"
+        );
     });
 
     let _page = replay_page(&ui, cx);
@@ -385,7 +426,10 @@ async fn variables_substitute_at_send_and_unknown_ones_block_it(cx: &mut TestApp
     ui.state.update(cx, |s, cx| s.replay_send(&id, cx));
     ui.state.read_with(cx, |s, _| {
         let notice = s.replay.runtime(&id).unwrap().notice.clone();
-        assert_eq!(notice, Some(SessionNotice::UnknownVariables(vec!["missing".into()])));
+        assert_eq!(
+            notice,
+            Some(SessionNotice::UnknownVariables(vec!["missing".into()]))
+        );
         assert!(!s.replay.is_sending(&id));
     });
     render(&ui, cx);
@@ -423,7 +467,9 @@ async fn inspector_edits_change_the_request(cx: &mut TestAppContext) {
         id
     });
     // Cmd/Ctrl+I from the request editor opens the inspector.
-    let editor = page.read_with(cx, |p, cx| p.views[&id].request.read(cx).raw_state().clone());
+    let editor = page.read_with(cx, |p, cx| {
+        p.views[&id].request.read(cx).raw_state().clone()
+    });
     cx.update_window(ui.window, |_, window, cx| {
         editor.update(cx, |e, cx| e.focus(window, cx));
     })
@@ -433,9 +479,15 @@ async fn inspector_edits_change_the_request(cx: &mut TestAppContext) {
     assert!(page.read_with(cx, |p, _| p.inspector_open));
     let inspector = page.read_with(cx, |p, _| p.views[&id].inspector.clone());
     let (query, json) = inspector.read_with(cx, |i, _| {
-        let names: Vec<_> = i.fields().map(|f| (format!("{:?}", f.kind), f.name.clone())).collect();
+        let names: Vec<_> = i
+            .fields()
+            .map(|f| (format!("{:?}", f.kind), f.name.clone()))
+            .collect();
         assert!(names.contains(&("Query".into(), "q".into())), "{names:?}");
-        assert!(names.contains(&("Json".into(), "/user/id".into())), "{names:?}");
+        assert!(
+            names.contains(&("Json".into(), "/user/id".into())),
+            "{names:?}"
+        );
         (
             i.input_for("q").expect("q input"),
             i.input_for("/user/id").expect("json input"),
@@ -503,7 +555,8 @@ async fn sessions_and_history_persist_across_project_reopen(cx: &mut TestAppCont
         !s.project_open() && !s.project_busy()
     })
     .await;
-    ui.state.read_with(cx, |s, _| assert!(s.replay.sessions.is_empty()));
+    ui.state
+        .read_with(cx, |s, _| assert!(s.replay.sessions.is_empty()));
     ui.state
         .update(cx, |s, cx| s.open_project(&fixture.path, cx));
     let state = ui.state.clone();
@@ -532,7 +585,10 @@ async fn sessions_and_history_persist_across_project_reopen(cx: &mut TestAppCont
     render(&ui, cx);
     page.read_with(cx, |p, cx| {
         let view = &p.views[&id];
-        assert_eq!(view.request.read(cx).raw_text(cx), "GET /kept HTTP/1.1\nHost: a\n\n");
+        assert_eq!(
+            view.request.read(cx).raw_text(cx),
+            "GET /kept HTTP/1.1\nHost: a\n\n"
+        );
         assert_eq!(
             view.response.read(cx).message().unwrap().start_line,
             "HTTP/1.1 200 OK"
