@@ -25,6 +25,8 @@ pub mod placeholder;
 pub mod projects;
 pub mod proxy;
 pub mod scope;
+pub mod scripts;
+pub mod workflows;
 pub mod settings;
 
 use gpui_kit::assets::IconName;
@@ -400,18 +402,16 @@ pub static PAGES: &[PageMeta] = &[
         "Workflows",
         Automation,
         Workflow,
-        "Chain tools into repeatable workflows",
-        placeholder::build,
-        ["Visual workflow builder", "Triggers on captured traffic"]
+        "Visual node graphs run by hand or on new traffic",
+        workflows::build
     ),
     page!(
         Scripts,
         "Scripts",
         Automation,
         FileCode,
-        "Scripts that transform and analyze traffic",
-        placeholder::build,
-        ["Script editor", "Hooks in proxy, replay and scanner"]
+        "Scripts that filter, transform and analyze traffic",
+        scripts::build
     ),
     page!(
         Plugins,

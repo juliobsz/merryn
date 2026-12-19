@@ -312,6 +312,7 @@ impl AppState {
                             },
                         );
                         this.start_capture_watcher(cx);
+                        this.sync_automation_hook();
                         this.toast(
                             ToastLevel::Success,
                             format!("Proxy listening on http://{}", info.bind_addr),
@@ -363,6 +364,7 @@ impl AppState {
                 let result = this.core.finish_start_capture(outcome);
                 if result.is_ok() {
                     this.start_capture_watcher(cx);
+                    this.sync_automation_hook();
                 }
                 this.refresh(cx);
                 match result {
@@ -546,6 +548,8 @@ impl AppState {
             .engine_handle()
             .is_some_and(|engine| engine.storage_failed());
         self.prune_listeners();
+        self.ensure_automation_hook();
+        self.poll_passive_workflows(cx);
         if had_events {
             self.refresh(cx);
             self.maybe_spawn_live_refresh(cx);
