@@ -426,6 +426,16 @@ impl HistoryPage {
         let mono = theme.mono_font_family.clone();
         let url = crate::state::send_to::exchange_url(&summary.authority, &summary.path);
         let id = summary.id;
+        let derived_count = state
+            .core
+            .list_revisions(id)
+            .map(|revisions| {
+                revisions
+                    .iter()
+                    .filter(|revision| revision.source_revision_id.is_some())
+                    .count()
+            })
+            .unwrap_or_default();
         let swatches = h_flex()
             .gap_1()
             .children(COLOR_CHOICES.iter().enumerate().map(|(ix, choice)| {
@@ -468,6 +478,17 @@ impl HistoryPage {
                     .gap_3()
                     .child(method_tag(&summary.method))
                     .child(status_tag(summary.status_code))
+                    .when(derived_count > 0, |row| {
+                        row.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .bg(theme.accent)
+                                .text_xs()
+                                .child(format!("{} modified", derived_count)),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()

@@ -21,6 +21,8 @@
 
 pub mod dashboard;
 pub mod history;
+pub mod intercept;
+pub mod match_replace;
 pub mod placeholder;
 pub mod projects;
 pub mod proxy;
@@ -171,7 +173,7 @@ pub static PAGES: &[PageMeta] = &[
         Proxy,
         Hand,
         "Pause, edit, forward or drop requests and responses",
-        placeholder::build,
+        intercept::build,
         [
             "Hold requests and responses in a queue",
             "Edit, forward or drop each message",
@@ -206,7 +208,7 @@ pub static PAGES: &[PageMeta] = &[
         Proxy,
         Replace,
         "Rewrite traffic with text, regex or script rules",
-        placeholder::build,
+        match_replace::build,
         [
             "Request, response and WebSocket rules",
             "Literal, regex and script matchers",
