@@ -7,7 +7,6 @@ use gpui_kit::*;
 use workbench_core::{ListenerState, ProjectState};
 
 use super::{Shell, palette, theme};
-use crate::settings::ThemePreference;
 
 /// Shortcut label of the command palette.
 pub const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
@@ -20,7 +19,6 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
     let state = shell.state.read(cx);
     let snapshot = state.snapshot();
     let meta = shell.active.meta();
-    let theme_pref = state.settings.data.theme;
     let theme = cx.theme();
     let (border, muted, muted_fg, fg, bg) = (
         theme.border,
@@ -153,9 +151,10 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
             Button::new("theme-toggle")
                 .ghost()
                 .small()
-                .icon(Icon::new(match theme_pref {
-                    ThemePreference::Dark => gpui_kit::assets::IconName::Sun,
-                    ThemePreference::Light => gpui_kit::assets::IconName::Moon,
+                .icon(Icon::new(if cx.theme().is_dark() {
+                    gpui_kit::assets::IconName::Sun
+                } else {
+                    gpui_kit::assets::IconName::Moon
                 }))
                 .tooltip("Toggle light and dark theme")
                 .on_click(|_, window, cx| theme::toggle(Some(window), cx)),

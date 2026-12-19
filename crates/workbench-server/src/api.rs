@@ -16,7 +16,7 @@ use workbench_core::{
     engine::ListenerSpec,
 };
 
-use crate::{MAX_REQUEST, Result, check_bind, mcp, shutdown};
+use crate::{MAX_REQUEST, Result, check_bind, mcp};
 
 struct Api {
     engine: EngineHandle,
@@ -25,12 +25,15 @@ struct Api {
     remote: bool,
 }
 
+/// Serves the REST API and MCP over HTTP on `socket` until `shutdown`
+/// resolves, then drains open connections for up to five seconds.
 pub async fn serve(
     socket: TcpListener,
     engine: EngineHandle,
     tools: Tools,
     token: String,
     remote: bool,
+    shutdown: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<()> {
     let api = Arc::new(Api {
         engine,
@@ -40,7 +43,7 @@ pub async fn serve(
     });
     let (closing, _) = watch::channel(false);
     let mut connections = JoinSet::new();
-    let signal = shutdown();
+    let signal = shutdown;
     tokio::pin!(signal);
     loop {
         tokio::select! {

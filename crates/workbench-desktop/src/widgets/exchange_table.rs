@@ -508,6 +508,11 @@ impl TableDelegate for ExchangeTable {
             ExchangeAction::SendTo(PageId::Workflows),
             &self.state,
         ))
+        .item(item(
+            "Send to Assistant",
+            ExchangeAction::SendTo(PageId::Assistant),
+            &self.state,
+        ))
         .separator()
         .item(item("Copy URL", ExchangeAction::CopyUrl, &self.state))
         .item(item("Copy as cURL", ExchangeAction::CopyCurl, &self.state))
