@@ -1,417 +1,16 @@
-//! Explicit loopback HTTP/1.1 capture controls, live history refresh and
-//! normal-window M2.1 capture smoke (`docs/specs/capture.md`, `docs/specs/desktop.md`).
+//! M2.1 capture smoke and M2.2 Stop-mid-stream smoke, against owned
+//! loopback origins only.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{prelude::*, *};
-use workbench_core::browse::{self, BodyPane, DetailPane, LiveRefreshRequest};
-use workbench_core::{CaptureConfig, ExchangeState, ListenerState, MessageDirection};
+use gpui_kit::{AsyncApp, WeakEntity};
+use workbench_core::browse::{BodyPane, DetailPane};
+use workbench_core::{CaptureConfig, ExchangeState, MessageDirection};
 
-use super::browse::history_top_row;
-use super::{MONO, WorkbenchView};
-
-impl WorkbenchView {
-    /// Parses the toolbar listener address and the HTTPS inspection
-    /// selection, then starts the explicit loopback HTTP/1.1 capture listener
-    /// off the UI thread. An invalid selection refuses the start.
-    pub(super) fn start_capture(&mut self, cx: &mut Context<Self>) {
-        if self.quit_requested || self.inspect_resolving {
-            return;
-        }
-        match CaptureConfig::parse_loopback(&self.listener_addr_input) {
-            Ok(config) => self.start_capture_with_selection(config, cx),
-            Err(err) => {
-                self.core.record_listener_error(&err);
-                self.refresh(cx);
-            }
-        }
-    }
-
-    /// Starts the HTTP/1.1 capture listener using an explicit [`CaptureConfig`].
-    pub(super) fn start_capture_with(&mut self, config: CaptureConfig, cx: &mut Context<Self>) {
-        if self.quit_requested {
-            return;
-        }
-        let job = self.core.begin_start_capture(config);
-        self.refresh(cx);
-        let Ok(job) = job else {
-            return;
-        };
-        let work = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let outcome = work.await;
-            this.update(cx, |this, cx| {
-                let result = this.core.finish_start_capture(outcome);
-                if let Ok(info) = result {
-                    this.listener_addr_input = info.bind_addr.to_string();
-                    this.start_capture_watcher(cx);
-                }
-                this.refresh(cx);
-                this.continue_quit(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Stops the active HTTP/1.1 capture listener off the UI thread, flushing
-    /// committed evidence and releasing the port while keeping the project open.
-    /// An unclean drain or storage failure stays visible in the listener alert.
-    pub(super) fn stop_capture(&mut self, cx: &mut Context<Self>) {
-        let job = self.core.begin_stop_capture();
-        self.refresh(cx);
-        let Ok(Some(job)) = job else {
-            return;
-        };
-        self.capture_wake_task = None;
-        let work = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let outcome = work.await;
-            this.update(cx, |this, cx| {
-                let _report = this.core.finish_stop_capture(outcome);
-                this.live_refresh_needed = true;
-                this.refresh(cx);
-                this.maybe_spawn_live_refresh(cx);
-                this.continue_quit(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Toggles the capture listener between Stopped and Listening.
-    pub(super) fn toggle_capture(&mut self, cx: &mut Context<Self>) {
-        match self.core.listener_state() {
-            ListenerState::Stopped => self.start_capture(cx),
-            ListenerState::Listening { .. } | ListenerState::Failed { .. } => {
-                self.stop_capture(cx);
-            }
-            ListenerState::Starting { .. } | ListenerState::Stopping { .. } => {}
-        }
-    }
-
-    /// Applies committed capture events. A session that failed on its own
-    /// (storage error or stall) has already stopped admission; finish it right
-    /// away so its unfinished exchanges are finalized and the project is
-    /// returned, while the failure stays visible.
-    fn on_capture_wake(&mut self, cx: &mut Context<Self>) {
-        let had_events = self.core.poll_capture_events();
-        if had_events {
-            self.refresh(cx);
-            self.maybe_spawn_live_refresh(cx);
-        }
-        if self.core.listener_state().is_failed() && !self.core.project_busy() {
-            self.stop_capture(cx);
-        }
-    }
-
-    /// Spawns a foreground watcher on the active capture session so newly
-    /// committed traffic updates history without busy-polling.
-    ///
-    /// In production this awaits the session's coalescing `CaptureWake`
-    /// directly. Under `gpui-kit`'s single-threaded `TestScheduler`, external
-    /// OS threads are forbidden from waking a scheduler task directly, so test
-    /// builds drive the same `poll_capture_events` path via GPUI timers.
-    #[cfg(not(test))]
-    fn start_capture_watcher(&mut self, cx: &mut Context<Self>) {
-        let Some(mut wake) = self.core.take_capture_wake() else {
-            return;
-        };
-        self.capture_wake_task = Some(cx.spawn(async move |this, cx| {
-            while wake.changed().await {
-                let updated = this.update(cx, |this, cx| this.on_capture_wake(cx)).is_ok();
-                if !updated {
-                    break;
-                }
-            }
-        }));
-    }
-
-    #[cfg(test)]
-    fn start_capture_watcher(&mut self, cx: &mut Context<Self>) {
-        self.capture_wake_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        this.on_capture_wake(cx);
-                        this.core.listener_state().is_listening()
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-    }
-
-    /// Issues a coalesced live history refresh off the UI thread when capture
-    /// commits have arrived and no refresh is already in flight.
-    pub(super) fn maybe_spawn_live_refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.live_refresh_needed {
-            return;
-        }
-        let Some(browse) = self.browse.as_mut() else {
-            return;
-        };
-        let updated_ids: Vec<_> = self.pending_updated_ids.iter().copied().collect();
-        let Some(request) = browse.session.live_refresh_request(&updated_ids) else {
-            return;
-        };
-        let recheck_selection = browse.selection.filter(|id| {
-            self.history_filter != browse::HistoryFilter::default()
-                && self.pending_updated_ids.contains(id)
-        });
-        self.live_refresh_needed = false;
-        self.pending_updated_ids.clear();
-        self.spawn_live_refresh(request, recheck_selection, cx);
-    }
-
-    fn spawn_live_refresh(
-        &mut self,
-        request: LiveRefreshRequest,
-        recheck_selection: Option<workbench_core::ExchangeId>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(browse) = self.browse.as_ref() else {
-            return;
-        };
-        let reader = browse.history_reader.clone();
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let req_for_read = request.clone();
-            let Some((result, stats)) =
-                super::browse::run_read(executor, reader, move |r| req_for_read.run(r)).await
-            else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                let Some(browse) = this.browse.as_mut() else {
-                    return;
-                };
-                if browse.session.session() != request.session {
-                    return;
-                }
-                browse.history_stats = stats;
-                let prev_top = history_top_row(&this.list_scroll);
-                let (accepted, outcome) = browse.session.accept_live_refresh(request, result);
-                if accepted == browse::Accepted::Applied {
-                    if outcome.requery {
-                        this.requery_filtered_history(cx);
-                        cx.notify();
-                        return;
-                    }
-                    if outcome.prepended > 0 && prev_top > 0 {
-                        // Keep a user who scrolled away anchored on the same rows.
-                        this.list_scroll.scroll_to_item_strict(
-                            prev_top + outcome.prepended,
-                            ScrollStrategy::Top,
-                        );
-                    }
-                    if (recheck_selection.is_some() && recheck_selection == browse.selection)
-                        || (outcome.updated_selected
-                            && this.history_filter != browse::HistoryFilter::default())
-                    {
-                        this.check_filtered_selection(cx);
-                    } else if outcome.updated_selected
-                        && let Some(detail_req) = browse.session.refresh_selected_detail()
-                    {
-                        this.spawn_detail(detail_req, cx);
-                    }
-                    if outcome.has_more {
-                        this.live_refresh_needed = true;
-                    }
-                }
-                this.snapshot = this.core.snapshot();
-                this.maybe_spawn_live_refresh(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Renders the listener address input and Start/Stop button for the toolbar.
-    pub(super) fn render_listener_controls(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let addr_focused = self.listener_addr_focus.is_focused(window);
-        let btn_focused = self.listener_btn_focus.is_focused(window);
-        let listener = &self.snapshot.listener;
-        let editable = listener.is_stopped() && !self.inspect_resolving;
-        let project_open = matches!(self.snapshot.project, workbench_core::ProjectState::Open(_));
-
-        let addr_display = if addr_focused && editable {
-            format!("{}▏", self.listener_addr_input)
-        } else {
-            self.listener_addr_input.clone()
-        };
-
-        let (btn_text, btn_label, btn_border) = match listener {
-            ListenerState::Stopped if self.inspect_resolving => (
-                "Starting…",
-                "Reading the upstream root CA file before starting capture",
-                rgb(0xf9e2af),
-            ),
-            ListenerState::Stopped => (
-                "Start capture",
-                "Start HTTP/1.1 loopback capture (Ctrl+Shift+C)",
-                if btn_focused {
-                    rgb(0xf5c2e7)
-                } else if project_open {
-                    rgb(0xa6e3a1)
-                } else {
-                    rgb(0x45475a)
-                },
-            ),
-            ListenerState::Starting { .. } => {
-                ("Starting…", "Starting capture listener", rgb(0xf9e2af))
-            }
-            ListenerState::Listening { .. } => (
-                "Stop capture",
-                "Stop HTTP/1.1 capture listener (Ctrl+Shift+C)",
-                if btn_focused {
-                    rgb(0xf5c2e7)
-                } else {
-                    rgb(0xf38ba8)
-                },
-            ),
-            ListenerState::Stopping { .. } => {
-                ("Stopping…", "Stopping capture listener", rgb(0xf9e2af))
-            }
-            ListenerState::Failed { .. } => (
-                "Stop capture",
-                "Finish the failed capture session (Ctrl+Shift+C)",
-                rgb(0xf38ba8),
-            ),
-        };
-
-        let status_label = listener.label();
-        let status_color = match listener {
-            ListenerState::Listening { .. } => rgb(0xa6e3a1),
-            ListenerState::Starting { .. } | ListenerState::Stopping { .. } => rgb(0xf9e2af),
-            ListenerState::Failed { .. } => rgb(0xf38ba8),
-            ListenerState::Stopped => rgb(0xa6adc8),
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id("listener-addr")
-                    .test_support()
-                    .role(Role::TextInput)
-                    .aria_label("Listener loopback address")
-                    .aria_value(self.listener_addr_input.clone())
-                    .aria_placeholder(workbench_core::DEFAULT_LISTEN_ADDR)
-                    .key_context("ListenerAddr")
-                    .track_focus(&self.listener_addr_focus)
-                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _w, cx| {
-                        if !this.core.listener_state().is_stopped() || this.inspect_resolving {
-                            return;
-                        }
-                        let m = &e.keystroke.modifiers;
-                        if m.control || m.alt || m.platform {
-                            return;
-                        }
-                        if let Some(ch) = &e.keystroke.key_char
-                            && !ch.chars().any(char::is_control)
-                        {
-                            this.listener_addr_input.push_str(ch);
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_click(cx.listener(|this, _, w, cx| w.focus(&this.listener_addr_focus, cx)))
-                    .w(px(150.))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .font_family(MONO)
-                    .text_xs()
-                    .bg(rgb(0x11111b))
-                    .border_1()
-                    .border_color(if addr_focused {
-                        rgb(0xf5c2e7)
-                    } else {
-                        rgb(0x45475a)
-                    })
-                    .when(!editable, |d| d.text_color(rgb(0x9399b2)))
-                    .child(addr_display),
-            )
-            .child(
-                div()
-                    .id("listener-toggle")
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(btn_label)
-                    .key_context("ListenerButton")
-                    .track_focus(&self.listener_btn_focus)
-                    .cursor_pointer()
-                    .px_2()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(btn_border)
-                    .when(btn_focused, |d| d.bg(rgb(0x313244)))
-                    .hover(|d| d.bg(rgb(0x313244)))
-                    .when(!project_open && listener.is_stopped(), |d| {
-                        d.text_color(rgb(0x6c7086))
-                    })
-                    .on_click(cx.listener(|this, _, _w, cx| this.toggle_capture(cx)))
-                    .child(btn_text),
-            )
-            .child(
-                div()
-                    .id("listener-status")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(status_label.clone())
-                    .text_color(status_color)
-                    .child(status_label),
-            )
-            .into_any_element()
-    }
-
-    /// Actionable banner for listener bind, runtime and storage errors and for
-    /// an unclean stop; remains visible after the listener stops until cleared
-    /// by a successful start. It is rendered from in-memory core state, so it
-    /// shows even when the project database could not record the failure.
-    pub(super) fn render_listener_error(&self) -> Option<AnyElement> {
-        let message = self.snapshot.listener_error.as_ref()?.clone();
-        Some(
-            div()
-                .id("listener-error")
-                .test_support()
-                .role(Role::Alert)
-                .aria_label(message.clone())
-                .mx_3()
-                .my_1()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgb(0x3b2030))
-                .text_color(rgb(0xf38ba8))
-                .child(message)
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn listener_addr_backspace(&mut self, cx: &mut Context<Self>) {
-        if self.core.listener_state().is_stopped() && !self.inspect_resolving {
-            self.listener_addr_input.pop();
-            cx.notify();
-        }
-    }
-}
+use crate::state::AppState;
 
 // --- M2.1 normal-app smoke capture -------------------------------------------
 
@@ -629,14 +228,14 @@ fn check_rebind(addr: SocketAddr) -> Result<Duration, String> {
 /// start loopback listener -> explicit HTTP/1.1 client & owned loopback origin ->
 /// verify live history + inspector detail -> Stop while project stays open ->
 /// verify exact port rebind.
-pub(super) async fn smoke_capture(
-    view: WeakEntity<WorkbenchView>,
+pub(crate) async fn smoke_capture(
+    view: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) -> (Vec<String>, bool) {
     let limit = Duration::from_secs(15);
     let mut lines = Vec::new();
 
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse
             .as_ref()
             .is_some_and(|b| !b.session.page_loading())
@@ -652,7 +251,7 @@ pub(super) async fn smoke_capture(
     let _ = view.update(cx, |this, cx| {
         this.start_capture_with(CaptureConfig::loopback(0), cx);
     });
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.core.listener_state().is_listening() || this.core.listener_error().is_some()
     })
     .await
@@ -701,7 +300,7 @@ pub(super) async fn smoke_capture(
     ));
 
     // Wait for the committed exchange to appear live in history with Complete state.
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse.as_ref().is_some_and(|b| {
             b.session.row(0).is_some_and(|r| {
                 r.status_code == Some(SMOKE_RESP_STATUS) && r.state == ExchangeState::Complete
@@ -716,7 +315,7 @@ pub(super) async fn smoke_capture(
 
     // Select row 0 and verify headers + 256-byte response body window in the inspector.
     let _ = view.update(cx, |this, cx| this.select_row(0, cx));
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse
             .as_ref()
             .is_some_and(|b| matches!(b.session.detail(), DetailPane::Loaded(d) if matches!(d.body, BodyPane::Ready(_))))
@@ -805,7 +404,7 @@ pub(super) async fn smoke_capture(
 
     // Stop the listener WHILE THE PROJECT IS STILL OPEN and verify exact port rebind.
     let _ = view.update(cx, |this, cx| this.stop_capture(cx));
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.core.listener_state().is_stopped()
     })
     .await
@@ -841,12 +440,12 @@ pub(super) async fn smoke_capture(
 }
 
 #[cfg(test)]
-pub(super) fn run_test_binary_exchange(listener: SocketAddr) -> Result<SocketAddr, String> {
+pub(crate) fn run_test_binary_exchange(listener: SocketAddr) -> Result<SocketAddr, String> {
     run_owned_loopback_exchange(listener)
 }
 
 #[cfg(test)]
-pub(super) fn check_test_rebind(addr: SocketAddr) -> Result<Duration, String> {
+pub(crate) fn check_test_rebind(addr: SocketAddr) -> Result<Duration, String> {
     check_rebind(addr)
 }
 
@@ -928,8 +527,8 @@ fn open_streaming_client(listener: SocketAddr, origin: SocketAddr) -> Result<Tcp
 /// loopback listener, stream a local exchange that does not finish, click
 /// Stop mid-stream, and verify the row turns interrupted with its committed
 /// prefix, the unclean drain stays visible, and the exact port rebinds.
-pub(super) async fn smoke_interrupt(
-    view: WeakEntity<WorkbenchView>,
+pub(crate) async fn smoke_interrupt(
+    view: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) -> (Vec<String>, bool) {
     let limit = Duration::from_secs(15);
@@ -941,7 +540,7 @@ pub(super) async fn smoke_interrupt(
         }};
     }
 
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse
             .as_ref()
             .is_some_and(|b| !b.session.page_loading())
@@ -953,7 +552,7 @@ pub(super) async fn smoke_interrupt(
     let mut config = CaptureConfig::loopback(0);
     config.drain_timeout = INTERRUPT_DRAIN;
     let _ = view.update(cx, |this, cx| this.start_capture_with(config, cx));
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.core.listener_state().is_listening() || this.core.listener_error().is_some()
     })
     .await
@@ -978,7 +577,7 @@ pub(super) async fn smoke_interrupt(
         Ok(c) => c,
         Err(err) => fail!("streaming client: {err}"),
     };
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse.as_ref().is_some_and(|b| {
             b.session
                 .row(0)
@@ -995,14 +594,14 @@ pub(super) async fn smoke_interrupt(
 
     // Stop mid-stream while the project stays open.
     let _ = view.update(cx, |this, cx| this.stop_capture(cx));
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.core.listener_state().is_stopped()
     })
     .await
     {
         fail!("capture listener did not stop");
     }
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse.as_ref().is_some_and(|b| {
             b.session
                 .row(0)
@@ -1014,7 +613,7 @@ pub(super) async fn smoke_interrupt(
         fail!("stopped exchange did not turn interrupted in live history");
     }
     let _ = view.update(cx, |this, cx| this.select_row(0, cx));
-    if !super::browse::wait_until(&view, cx, limit, |this| {
+    if !super::wait_until(&view, cx, limit, |this| {
         this.browse
             .as_ref()
             .is_some_and(|b| matches!(b.session.detail(), DetailPane::Loaded(_)))

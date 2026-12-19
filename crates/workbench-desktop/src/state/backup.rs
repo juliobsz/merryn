@@ -1,12 +1,14 @@
-//! Native path selection and background project snapshot operations.
+//! Project backup and restore with native path selection.
 
-use super::{WorkbenchView, toolbar_button};
-use gpui_kit::{prelude::*, *};
 use std::path::PathBuf;
+
+use gpui_kit::*;
 use workbench_core::{ProjectError, project::PROJECT_FILE_EXTENSION, restore_backup};
 
-#[derive(Default)]
-pub(super) enum BackupState {
+use super::{AppState, ToastLevel};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BackupState {
     #[default]
     Idle,
     Running(&'static str),
@@ -15,12 +17,12 @@ pub(super) enum BackupState {
 }
 
 impl BackupState {
-    pub(super) fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         matches!(self, Self::Running(_))
     }
 }
 
-pub(super) enum BackupOperation {
+pub(crate) enum BackupOperation {
     Backup,
     Restore(PathBuf),
 }
@@ -34,18 +36,18 @@ impl BackupOperation {
     }
 }
 
-impl WorkbenchView {
-    fn can_back_up(&self) -> bool {
+impl AppState {
+    pub fn can_back_up(&self) -> bool {
         self.can_pick_project_file() && self.core.project_info().is_some()
     }
 
-    pub(super) fn prompt_backup(&mut self, cx: &mut Context<Self>) {
+    pub fn prompt_backup(&mut self, cx: &mut Context<Self>) {
         if self.can_back_up() {
             self.prompt_backup_destination(BackupOperation::Backup, cx);
         }
     }
 
-    pub(super) fn prompt_restore(&mut self, cx: &mut Context<Self>) {
+    pub fn prompt_restore(&mut self, cx: &mut Context<Self>) {
         if !self.can_pick_project_file() {
             return;
         }
@@ -109,7 +111,8 @@ impl WorkbenchView {
         .detach();
     }
 
-    pub(super) fn start_backup_operation(
+    /// Backs up the open project to, or restores a backup into, a new file.
+    pub(crate) fn start_backup_operation(
         &mut self,
         operation: BackupOperation,
         destination: PathBuf,
@@ -154,50 +157,21 @@ impl WorkbenchView {
         result: Result<(), ProjectError>,
         cx: &mut Context<Self>,
     ) {
-        self.backup = match result {
-            Ok(()) => BackupState::Complete(format!("{label} saved to {}", destination.display())),
-            Err(err) => BackupState::Failed(format!("{label} failed: {err}")),
+        let (state, level) = match result {
+            Ok(()) => (
+                BackupState::Complete(format!("{label} saved to {}", destination.display())),
+                ToastLevel::Success,
+            ),
+            Err(err) => (
+                BackupState::Failed(format!("{label} failed: {err}")),
+                ToastLevel::Error,
+            ),
         };
-        cx.notify();
-    }
-
-    pub(super) fn render_backup_controls(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let status = match &self.backup {
-            BackupState::Idle => None,
-            BackupState::Running(label) => Some((format!("{label} in progress…"), Role::Status)),
-            BackupState::Complete(message) => Some((message.clone(), Role::Status)),
-            BackupState::Failed(message) => Some((message.clone(), Role::Alert)),
+        let message = match &state {
+            BackupState::Complete(m) | BackupState::Failed(m) => m.clone(),
+            _ => String::new(),
         };
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .child(toolbar_button(
-                "back-up-project",
-                "Back up project (Ctrl+Shift+B)",
-                "Back up…",
-                self.can_back_up(),
-                cx.listener(|this, _, _, cx| this.prompt_backup(cx)),
-            ))
-            .child(toolbar_button(
-                "restore-backup",
-                "Restore backup (Ctrl+Shift+R)",
-                "Restore…",
-                self.can_pick_project_file(),
-                cx.listener(|this, _, _, cx| this.prompt_restore(cx)),
-            ))
-            .when_some(status, |d, (message, role)| {
-                d.child(
-                    div()
-                        .id("backup-status")
-                        .test_support()
-                        .role(role)
-                        .aria_label(message.clone())
-                        .text_xs()
-                        .child(message),
-                )
-            })
+        self.backup = state;
+        self.toast(level, message, cx);
     }
 }
