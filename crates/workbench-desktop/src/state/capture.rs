@@ -311,6 +311,7 @@ impl AppState {
                                 bind_addr: info.bind_addr,
                             },
                         );
+                        let _ = this.ensure_match_replace();
                         this.start_capture_watcher(cx);
                         this.sync_automation_hook();
                         this.toast(
@@ -363,6 +364,7 @@ impl AppState {
             this.update(cx, |this, cx| {
                 let result = this.core.finish_start_capture(outcome);
                 if result.is_ok() {
+                    let _ = this.ensure_match_replace();
                     this.start_capture_watcher(cx);
                     this.sync_automation_hook();
                 }
