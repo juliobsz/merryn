@@ -229,6 +229,19 @@ impl AppState {
         self.core.project_busy()
     }
 
+    /// The open project's engine handle, starting the engine on first use.
+    /// Tool pages use it to send requests (`RequestSender`), register proxy
+    /// hooks, subscribe to engine events and read or write the tool store.
+    /// Returns `None` with no open project or while a project or trust job
+    /// runs. A handle can go stale after CA creation or regeneration, so
+    /// fetch it again when `EngineHandle::is_stopped()` is true.
+    pub fn engine(&mut self) -> Option<workbench_core::EngineHandle> {
+        if !self.project_open() {
+            return None;
+        }
+        self.core.engine().ok()
+    }
+
     /// Directory offered by file dialogs: the open project's folder, else
     /// the user's home directory.
     pub(crate) fn dialog_directory(&self) -> PathBuf {
