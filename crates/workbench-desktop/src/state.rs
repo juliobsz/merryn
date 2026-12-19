@@ -30,6 +30,7 @@
 pub(crate) mod annotate;
 pub(crate) mod backup;
 pub(crate) mod capture;
+pub(crate) mod environment;
 pub(crate) mod export;
 pub(crate) mod extras;
 pub(crate) mod filters;
@@ -38,6 +39,7 @@ pub(crate) mod inspect;
 pub(crate) mod intercept;
 pub(crate) mod match_replace;
 pub(crate) mod message;
+pub(crate) mod replay;
 pub(crate) mod scope;
 pub(crate) mod send_to;
 pub(crate) mod trust;
@@ -127,6 +129,8 @@ pub struct AppState {
     pub(crate) scope: scope::ScopeState,
     pub(crate) backup: backup::BackupState,
     pub(crate) inbox: send_to::Inbox,
+    pub(crate) replay: replay::ReplayState,
+    pub(crate) environment: environment::EnvironmentState,
     pub(crate) settings: Settings,
     // --- lifecycle --------------------------------------------------------
     startup_pending: bool,
@@ -203,6 +207,8 @@ impl AppState {
             scope: scope::ScopeState::default(),
             backup: backup::BackupState::default(),
             inbox: send_to::Inbox::default(),
+            replay: replay::ReplayState::default(),
+            environment: environment::EnvironmentState::default(),
             settings,
             startup_pending: false,
             startup_failed: false,
@@ -492,6 +498,9 @@ impl AppState {
         if self.project_picker_open || self.backup.busy() {
             return;
         }
+        // Tool state writes through the project file, so save it first.
+        self.reset_replay();
+        self.reset_environments();
         let previous_project = self.core.project_info().map(|info| info.id.clone());
         let requested_path = match &action {
             ProjectAction::Create(path) | ProjectAction::Open(path) => Some(path.clone()),
@@ -540,6 +549,8 @@ impl AppState {
                 this.load_scope_rules();
                 if this.core.project_info().is_some() && !this.quit_requested {
                     this.load_saved_filters();
+                    this.load_environments();
+                    this.load_replay();
                     this.start_browse(cx);
                     if let Some(info) = this.core.project_info() {
                         let path = info.path.clone();
