@@ -66,10 +66,10 @@ pub(crate) fn stage_workflows(state: &Entity<AppState>, cx: &mut HeadlessAppCont
                 };
                 g.nodes = vec![
                     node(1, 0., 80., NodeKind::Input(PortType::Text)),
-                    node(2, 230., 20., NodeKind::Decode(Codec::Base64)),
+                    node(2, 215., 20., NodeKind::Decode(Codec::Base64)),
                     node(
                         3,
-                        460.,
+                        430.,
                         60.,
                         NodeKind::Script {
                             source: "utf8(input)".into(),
@@ -79,7 +79,7 @@ pub(crate) fn stage_workflows(state: &Entity<AppState>, cx: &mut HeadlessAppCont
                     ),
                     node(
                         4,
-                        690.,
+                        645.,
                         0.,
                         NodeKind::RegexExtract {
                             pattern: "token=([a-z0-9]+)".into(),
@@ -88,14 +88,14 @@ pub(crate) fn stage_workflows(state: &Entity<AppState>, cx: &mut HeadlessAppCont
                     ),
                     node(
                         5,
-                        690.,
+                        645.,
                         190.,
                         NodeKind::SetVariable {
                             name: "decoded".into(),
                             ty: PortType::Text,
                         },
                     ),
-                    node(6, 920., 20., NodeKind::Output(PortType::List)),
+                    node(6, 860., 20., NodeKind::Output(PortType::List)),
                 ];
                 let edge = |from, output: &str, to, input: &str| Edge {
                     from,
@@ -203,7 +203,7 @@ pub(crate) fn extra_states(page: PageId) -> Vec<(&'static str, Step)> {
                 state.update(cx, |s, cx| {
                     s.select_script(0, cx);
                     s.edit_script(cx, |sc| {
-                        sc.source = "// Return true for exchanges that match.\nlet api = request.path.contains(\"/api/\");\nrequest.method == \"POST\" && api &&\n".into()
+                        sc.source = "// Return true for exchanges that match.\nlet api = request.path.contains(\"/api/\");\nrequest.method == == \"POST\" && api\n".into()
                     });
                 })
             });

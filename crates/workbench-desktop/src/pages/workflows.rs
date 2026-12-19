@@ -1029,8 +1029,6 @@ impl WorkflowsPage {
                         );
                     }
                     v_flex()
-                        .flex_1()
-                        .min_h_0()
                         .p_3()
                         .gap_1()
                         .child(
@@ -1043,6 +1041,12 @@ impl WorkflowsPage {
                 }
             },
         };
+        let body = div()
+            .id("wf-results")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body);
         panel.child(body)
     }
 
