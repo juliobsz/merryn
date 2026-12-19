@@ -1,4 +1,10 @@
-//! Small persisted preferences: theme, recent projects and the sidebar.
+//! Small persisted preferences: theme, recent projects, the sidebar,
+//! custom shortcuts, the assistant's provider and permissions, and the local
+//! API bind address.
+//!
+//! Secrets never go here: the assistant's API key and the API bearer token
+//! live in the OS credential store (see `state::assistant` and
+//! `state::integrations`).
 //!
 //! Stored as JSON in `<config dir>/workbench-desktop/settings.json`, where
 //! the config dir is the OS one (`~/Library/Application Support` on macOS,
@@ -6,9 +12,11 @@
 //! a missing or unreadable file gives the defaults. Smoke launches and tests
 //! use [`Settings::ephemeral`], which never touches the disk.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use workbench_core::assistant::Permission;
 
 /// Most recent projects remembered.
 const MAX_RECENT: usize = 10;
@@ -19,6 +27,86 @@ pub enum ThemePreference {
     #[default]
     Dark,
     Light,
+    /// Follow the OS appearance.
+    System,
+}
+
+/// Wire format of an AI provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    #[default]
+    Anthropic,
+    /// Any service speaking the OpenAI chat completions API.
+    OpenAi,
+}
+
+impl ProviderKind {
+    pub const ALL: [ProviderKind; 2] = [ProviderKind::Anthropic, ProviderKind::OpenAi];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI-compatible",
+        }
+    }
+
+    pub const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::Anthropic => "https://api.anthropic.com",
+            Self::OpenAi => "https://api.openai.com/v1",
+        }
+    }
+
+    /// Path appended to a base URL that does not already name the endpoint.
+    pub const fn endpoint_path(self) -> &'static str {
+        match self {
+            Self::Anthropic => "/v1/messages",
+            Self::OpenAi => "/chat/completions",
+        }
+    }
+}
+
+/// The assistant's provider and tool permissions. The API key is not here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantSettings {
+    pub provider: ProviderKind,
+    /// Base URL of the service; empty uses the provider's default.
+    pub base_url: String,
+    pub model: String,
+    /// Per-tool overrides of the default policy.
+    pub permissions: BTreeMap<String, Permission>,
+}
+
+impl Default for AssistantSettings {
+    fn default() -> Self {
+        Self {
+            provider: ProviderKind::Anthropic,
+            base_url: String::new(),
+            model: DEFAULT_MODEL.into(),
+            permissions: BTreeMap::new(),
+        }
+    }
+}
+
+/// Model used until the user picks another.
+pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+
+/// The local REST API and MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiSettings {
+    /// Loopback address the API binds (`127.0.0.1:0` picks a free port).
+    pub bind: String,
+}
+
+impl Default for ApiSettings {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8090".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +119,14 @@ pub struct SettingsData {
     pub plugin_safe_mode: bool,
     /// Local plugin catalog file; `None` uses the bundled examples.
     pub plugin_catalog: Option<PathBuf>,
+    /// Built-in theme family (`default`, `nord`, …); see `shell::theme`.
+    pub theme_family: String,
+    /// Custom accent color as `#rrggbb`; `None` keeps the theme's own.
+    pub accent: Option<String>,
+    /// Shortcut overrides by command id. An empty list unbinds the command.
+    pub shortcuts: BTreeMap<String, Vec<String>>,
+    pub assistant: AssistantSettings,
+    pub api: ApiSettings,
 }
 
 /// Preferences and where they are saved.

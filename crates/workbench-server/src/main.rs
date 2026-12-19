@@ -1,6 +1,3 @@
-mod api;
-mod mcp;
-
 use std::{
     env, fs,
     io::{self, Write},
@@ -14,8 +11,8 @@ use workbench_core::{
     engine::ListenerSpec,
 };
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const MAX_REQUEST: usize = 1024 * 1024;
+use workbench_server::{Result, api, check_bind, mcp, new_token};
+
 const USAGE: &str = "workbench-server [mcp] --project PATH [--create] [--policy PATH]
                  [--listen IP:PORT]... [--api IP:PORT] [--token-file PATH] [--allow-remote]";
 
@@ -75,17 +72,10 @@ impl Args {
     }
 }
 
-fn check_bind(addr: SocketAddr, remote: bool) -> Result<()> {
-    if !addr.ip().is_loopback() && !remote {
-        return Err(format!("refusing {addr} without --allow-remote").into());
-    }
-    Ok(())
-}
-
 fn token(path: &Path) -> Result<String> {
     match create_token_file(path) {
         Ok(mut file) => {
-            let value = hex::encode(rand::random::<[u8; 32]>());
+            let value = new_token();
             writeln!(file, "{value}")?;
             file.sync_all()?;
             Ok(value)
@@ -160,7 +150,7 @@ async fn serve(args: Args, engine: EngineHandle) -> Result<()> {
         socket.local_addr()?,
         path.display()
     );
-    api::serve(socket, engine, tools, secret, args.remote).await
+    api::serve(socket, engine, tools, secret, args.remote, shutdown()).await
 }
 
 fn main() -> Result<()> {

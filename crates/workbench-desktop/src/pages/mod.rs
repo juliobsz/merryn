@@ -21,6 +21,7 @@
 
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod automation_shots;
+pub mod assistant;
 pub mod comparer;
 pub mod dashboard;
 pub mod decoder;
@@ -85,6 +86,7 @@ pub enum PageId {
     Workflows,
     Scripts,
     Plugins,
+    Assistant,
     Environment,
     Files,
     Settings,
@@ -417,6 +419,14 @@ pub static PAGES: &[PageMeta] = &[
         plugins::build
     ),
     page!(
+        Assistant,
+        "AI Assistant",
+        Automation,
+        Bot,
+        "Explain traffic and draft tests with your own model API key",
+        assistant::build
+    ),
+    page!(
         Environment,
         "Environment",
         Workspace,
@@ -437,7 +447,7 @@ pub static PAGES: &[PageMeta] = &[
         "Settings",
         Workspace,
         Settings,
-        "Appearance and about",
+        "Appearance, shortcuts, integrations and profiles",
         settings::build
     ),
 ];
