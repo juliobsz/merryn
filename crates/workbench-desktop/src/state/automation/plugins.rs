@@ -170,10 +170,7 @@ impl AppState {
     fn plugins_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_plugin_list();
         if let (Some(manager), Ok(store)) = (self.plugin_manager(), self.core.tool_store()) {
-            let snapshot = manager
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .snapshot();
+            let snapshot = manager.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
             self.automation
                 .plugins
                 .writer
@@ -201,7 +198,11 @@ impl AppState {
                 true
             }
             Err(err) => {
-                self.toast(ToastLevel::Error, format!("Plugin action failed: {err}"), cx);
+                self.toast(
+                    ToastLevel::Error,
+                    format!("Plugin action failed: {err}"),
+                    cx,
+                );
                 cx.notify();
                 false
             }
@@ -213,14 +214,20 @@ impl AppState {
         let package = match Package::from_path(path) {
             Ok(p) => p,
             Err(err) => {
-                self.toast(ToastLevel::Error, format!("Not a plugin package: {err}"), cx);
+                self.toast(
+                    ToastLevel::Error,
+                    format!("Not a plugin package: {err}"),
+                    cx,
+                );
                 return false;
             }
         };
         let name = package.manifest().name.clone();
-        self.with_manager(cx, format!("Installed {name}. Enable it to grant its capabilities."), |m| {
-            m.install(package)
-        })
+        self.with_manager(
+            cx,
+            format!("Installed {name}. Enable it to grant its capabilities."),
+            |m| m.install(package),
+        )
     }
 
     /// Updates an installed plugin from a newer package, granting the
@@ -229,7 +236,11 @@ impl AppState {
         let package = match Package::from_path(path) {
             Ok(p) => p,
             Err(err) => {
-                self.toast(ToastLevel::Error, format!("Not a plugin package: {err}"), cx);
+                self.toast(
+                    ToastLevel::Error,
+                    format!("Not a plugin package: {err}"),
+                    cx,
+                );
                 return false;
             }
         };
@@ -340,7 +351,12 @@ impl AppState {
             .data
             .plugin_catalog
             .clone()
-            .unwrap_or_else(|| self.settings.data_dir().join("plugin-catalog").join("catalog.json"))
+            .unwrap_or_else(|| {
+                self.settings
+                    .data_dir()
+                    .join("plugin-catalog")
+                    .join("catalog.json")
+            })
     }
 
     /// Reads the catalog file (writing the bundled one first if it is the
@@ -459,9 +475,11 @@ impl AppState {
         if installed {
             let approval = package.manifest().capabilities.clone();
             let id = entry.id.clone();
-            self.with_manager(cx, format!("Updated {id} to {version} (checksum verified)."), move |m| {
-                m.update(&id, package, Some(approval))
-            })
+            self.with_manager(
+                cx,
+                format!("Updated {id} to {version} (checksum verified)."),
+                move |m| m.update(&id, package, Some(approval)),
+            )
         } else {
             self.with_manager(
                 cx,
@@ -483,7 +501,9 @@ impl AppState {
                 p.actions
                     .iter()
                     .filter(|(_, kind, _)| *kind == ActionKind::Command)
-                    .map(|(name, _, _)| (p.manifest.id.clone(), p.manifest.name.clone(), name.clone()))
+                    .map(|(name, _, _)| {
+                        (p.manifest.id.clone(), p.manifest.name.clone(), name.clone())
+                    })
             })
             .collect()
     }
@@ -512,10 +532,12 @@ impl AppState {
                 return;
             }
         };
-        let result = manager
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invoke(id, action, Some(&mut request), response.as_mut());
+        let result = manager.lock().unwrap_or_else(|p| p.into_inner()).invoke(
+            id,
+            action,
+            Some(&mut request),
+            response.as_mut(),
+        );
         let name = self
             .automation
             .plugins
@@ -538,7 +560,13 @@ impl AppState {
                     ScriptOutput::Filter(m) => vec![format!("Filter matched: {m}")],
                     ScriptOutput::Transformed => vec!["The command edited the message.".into()],
                 };
-                lines.extend(invocation.result.log.into_iter().map(|l| format!("log: {l}")));
+                lines.extend(
+                    invocation
+                        .result
+                        .log
+                        .into_iter()
+                        .map(|l| format!("log: {l}")),
+                );
                 if invocation.send_requested {
                     lines.push("The plugin asked to send the request (not sent from here).".into());
                 }

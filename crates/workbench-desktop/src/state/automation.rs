@@ -159,9 +159,7 @@ impl AppState {
     }
 
     /// The engine as a request sender for workflow send nodes and plugins.
-    pub(crate) fn request_sender(
-        &mut self,
-    ) -> Option<Arc<dyn workbench_core::net::RequestSender>> {
+    pub(crate) fn request_sender(&mut self) -> Option<Arc<dyn workbench_core::net::RequestSender>> {
         self.engine()
             .map(|engine| Arc::new(engine) as Arc<dyn workbench_core::net::RequestSender>)
     }

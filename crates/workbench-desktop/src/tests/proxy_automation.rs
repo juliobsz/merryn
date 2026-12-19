@@ -5,10 +5,12 @@ use std::path::PathBuf;
 
 use gpui_kit::test::TestAppContextExt;
 use gpui_kit::{AppContext, Entity, TestAppContext};
-use workbench_core::automation::script::ScriptKind;
-use workbench_core::automation::workflow::{Codec, NodeKind, PortType, Position, Value, WorkflowKind};
-use workbench_core::tools::files::FileId;
 use workbench_core::ExchangeState;
+use workbench_core::automation::script::ScriptKind;
+use workbench_core::automation::workflow::{
+    Codec, NodeKind, PortType, Position, Value, WorkflowKind,
+};
+use workbench_core::tools::files::FileId;
 
 use gpui_kit::test::TestWindowExt;
 
@@ -47,7 +49,11 @@ async fn wait_inner(ui: &Ui, cx: &mut TestAppContext, f: impl Fn(&AppState) -> b
         .await;
 }
 
-fn update<R>(state: &Entity<AppState>, cx: &mut TestAppContext, f: impl FnOnce(&mut AppState, &mut gpui_kit::Context<AppState>) -> R) -> R {
+fn update<R>(
+    state: &Entity<AppState>,
+    cx: &mut TestAppContext,
+    f: impl FnOnce(&mut AppState, &mut gpui_kit::Context<AppState>) -> R,
+) -> R {
     state.update(cx, f)
 }
 
@@ -59,18 +65,22 @@ async fn two_listeners_start_capture_and_stop_independently(cx: &mut TestAppCont
         s.set_first_listener_bind("127.0.0.1:0");
         let key = s.proxy.next_key();
         s.edit_proxy_draft(cx, |d| {
-            d.listeners.push(crate::state::proxy_settings::ListenerDraft {
-                key,
-                bind: "127.0.0.1:0".into(),
-                allow_remote: false,
-                invisible: false,
-                invisible_tls_port: "443".into(),
-                auto_start: false,
-            })
+            d.listeners
+                .push(crate::state::proxy_settings::ListenerDraft {
+                    key,
+                    bind: "127.0.0.1:0".into(),
+                    allow_remote: false,
+                    invisible: false,
+                    invisible_tls_port: "443".into(),
+                    auto_start: false,
+                })
         });
         s.toggle_capture(cx);
     });
-    wait(&ui, cx, |s| s.running_listener_count() == 2 && !s.listeners_transitioning()).await;
+    wait(&ui, cx, |s| {
+        s.running_listener_count() == 2 && !s.listeners_transitioning()
+    })
+    .await;
     render(&ui, cx);
     let (addrs, keys) = ui.state.read_with(cx, |s, _| {
         let keys: Vec<u64> = s.proxy.draft.listeners.iter().map(|r| r.key).collect();
@@ -105,12 +115,18 @@ async fn two_listeners_start_capture_and_stop_independently(cx: &mut TestAppCont
     // Both rows report running; stopping the second leaves the first up.
     ui.state.read_with(cx, |s, _| {
         for key in &keys {
-            assert!(matches!(s.row_run(*key), crate::state::capture::RowRun::Running(_)));
+            assert!(matches!(
+                s.row_run(*key),
+                crate::state::capture::RowRun::Running(_)
+            ));
         }
     });
     let second = keys[1];
     update(&ui.state, cx, |s, cx| s.stop_listener(second, cx));
-    wait(&ui, cx, |s| s.running_listener_count() == 1 && !s.listeners_transitioning()).await;
+    wait(&ui, cx, |s| {
+        s.running_listener_count() == 1 && !s.listeners_transitioning()
+    })
+    .await;
     ui.state.read_with(cx, |s, _| {
         assert!(s.core.listener_state().is_listening());
         assert_eq!(s.row_run(second), crate::state::capture::RowRun::Stopped);
@@ -173,14 +189,18 @@ async fn proxy_settings_validate_save_and_reload(cx: &mut TestAppContext) {
         s.save_proxy_settings(cx);
     });
     wait(&ui, cx, |s| !s.proxy.saving && !s.proxy.dirty()).await;
-    ui.state.read_with(cx, |s, _| assert!(s.proxy.errors.is_empty()));
+    ui.state
+        .read_with(cx, |s, _| assert!(s.proxy.errors.is_empty()));
     update(&ui.state, cx, |s, cx| s.close_project(cx));
     wait(&ui, cx, |s| !s.project_open() && !s.project_busy()).await;
     let path = fixture.path.clone();
     update(&ui.state, cx, |s, cx| s.open_project(&path, cx));
     wait(&ui, cx, |s| s.project_open() && !s.project_busy()).await;
     // The auto-start listener comes up with the project.
-    wait(&ui, cx, |s| s.running_listener_count() == 1 && !s.listeners_transitioning()).await;
+    wait(&ui, cx, |s| {
+        s.running_listener_count() == 1 && !s.listeners_transitioning()
+    })
+    .await;
     ui.state.read_with(cx, |s, _| {
         let saved = &s.proxy.saved;
         assert_eq!(saved.pass_through, vec!["*.bank.test".to_string()]);
@@ -228,7 +248,10 @@ async fn script_compile_error_is_marked_and_a_filter_runs(cx: &mut TestAppContex
     render(&ui, cx);
     let (compile, source) = ui.state.read_with(cx, |s, _| {
         let sc = &s.automation.scripts;
-        (sc.compile.clone(), sc.selected_script().unwrap().source.clone())
+        (
+            sc.compile.clone(),
+            sc.selected_script().unwrap().source.clone(),
+        )
     });
     assert!(source.contains("== =="), "{source:?}");
     let err = compile.expect("checked").expect_err("does not compile");
@@ -247,7 +270,10 @@ async fn script_compile_error_is_marked_and_a_filter_runs(cx: &mut TestAppContex
         editor.update(cx, |e, cx| e.set_value("", window, cx));
         let handle = gpui_kit::Focusable::focus_handle(editor.read(cx), cx);
         window.focus(&handle, cx);
-        window.input("request.method == \"POST\" && request.header(\"X-API-Key\") != \"\"", cx);
+        window.input(
+            "request.method == \"POST\" && request.header(\"X-API-Key\") != \"\"",
+            cx,
+        );
     })
     .unwrap();
     render(&ui, cx);
@@ -255,10 +281,16 @@ async fn script_compile_error_is_marked_and_a_filter_runs(cx: &mut TestAppContex
         assert_eq!(s.automation.scripts.compile, Some(Ok(())));
     });
     let marked = page.read_with(cx, |p, cx| {
-        p.editor.read(cx).diagnostics().map(|d| d.len()).unwrap_or_default()
+        p.editor
+            .read(cx)
+            .diagnostics()
+            .map(|d| d.len())
+            .unwrap_or_default()
     });
     assert_eq!(marked, 0);
-    update(&ui.state, cx, |s, cx| s.run_selected_script(Target::sample(), cx));
+    update(&ui.state, cx, |s, cx| {
+        s.run_selected_script(Target::sample(), cx)
+    });
     wait(&ui, cx, |s| s.automation.scripts.run.is_some()).await;
     ui.state.read_with(cx, |s, _| {
         let run = s.automation.scripts.run.as_ref().unwrap();
@@ -291,10 +323,18 @@ async fn workflow_built_from_nodes_validates_and_runs(cx: &mut TestAppContext) {
         s.add_workflow(WorkflowKind::Manual, cx);
         s.remove_workflow_edge(0, cx);
         let decode = s
-            .add_workflow_node(NodeKind::Decode(Codec::Base64), Position { x: 250., y: 0. }, cx)
+            .add_workflow_node(
+                NodeKind::Decode(Codec::Base64),
+                Position { x: 250., y: 0. },
+                cx,
+            )
             .unwrap();
         let encode = s
-            .add_workflow_node(NodeKind::Encode(Codec::Hex), Position { x: 500., y: 0. }, cx)
+            .add_workflow_node(
+                NodeKind::Encode(Codec::Hex),
+                Position { x: 500., y: 0. },
+                cx,
+            )
             .unwrap();
         s.connect_workflow_ports(1, "out", decode, "in", cx);
         s.connect_workflow_ports(decode, "out", encode, "in", cx);
@@ -328,7 +368,10 @@ async fn workflow_built_from_nodes_validates_and_runs(cx: &mut TestAppContext) {
     update(&ui.state, cx, |s, cx| {
         s.run_selected_workflow("aGk=".into(), Target::sample(), cx)
     });
-    wait(&ui, cx, |s| s.automation.workflows.run.is_some() && !s.automation.workflows.running).await;
+    wait(&ui, cx, |s| {
+        s.automation.workflows.run.is_some() && !s.automation.workflows.running
+    })
+    .await;
     render(&ui, cx);
     ui.state.read_with(cx, |s, _| {
         let run = s.automation.workflows.run.as_ref().unwrap();
@@ -364,24 +407,37 @@ async fn plugins_install_enable_run_and_uninstall(cx: &mut TestAppContext) {
         assert!(!p.enabled);
         assert!(s.plugin_commands().is_empty());
     });
-    update(&ui.state, cx, |s, cx| assert!(s.enable_plugin("highlight-api-keys", cx)));
+    update(&ui.state, cx, |s, cx| {
+        assert!(s.enable_plugin("highlight-api-keys", cx))
+    });
     let commands = ui.state.read_with(cx, |s, _| s.plugin_commands());
     assert_eq!(commands.len(), 1);
     let palette = cx.update(|cx| crate::shell::palette::dynamic_groups(cx));
     assert!(palette[0].entries[0].label.contains("Check for API key"));
     update(&ui.state, cx, |s, cx| {
-        s.run_plugin_command_on("highlight-api-keys", "Check for API key", Target::sample(), cx)
+        s.run_plugin_command_on(
+            "highlight-api-keys",
+            "Check for API key",
+            Target::sample(),
+            cx,
+        )
     });
     ui.state.read_with(cx, |s, _| {
         let out = s.automation.plugins.output.as_ref().unwrap();
         assert!(!out.failed);
-        assert!(out.lines[0].contains("Request contains an API key"), "{:?}", out.lines);
+        assert!(
+            out.lines[0].contains("Request contains an API key"),
+            "{:?}",
+            out.lines
+        );
     });
     // Safe mode suspends commands.
     update(&ui.state, cx, |s, cx| s.set_plugin_safe_mode(true, cx));
-    ui.state.read_with(cx, |s, _| assert!(s.plugin_commands().is_empty()));
+    ui.state
+        .read_with(cx, |s, _| assert!(s.plugin_commands().is_empty()));
     update(&ui.state, cx, |s, cx| s.set_plugin_safe_mode(false, cx));
-    ui.state.read_with(cx, |s, _| assert_eq!(s.plugin_commands().len(), 1));
+    ui.state
+        .read_with(cx, |s, _| assert_eq!(s.plugin_commands().len(), 1));
     // The bundled catalog installs the other example after its checksum.
     wait(&ui, cx, |s| s.automation.plugins.catalog.is_some()).await;
     let index = ui.state.read_with(cx, |s, _| {
@@ -391,8 +447,12 @@ async fn plugins_install_enable_run_and_uninstall(cx: &mut TestAppContext) {
             .expect("catalog entry")
             .index
     });
-    update(&ui.state, cx, |s, cx| assert!(s.install_catalog_entry(index, cx)));
-    ui.state.read_with(cx, |s, _| assert_eq!(s.automation.plugins.installed.len(), 2));
+    update(&ui.state, cx, |s, cx| {
+        assert!(s.install_catalog_entry(index, cx))
+    });
+    ui.state.read_with(cx, |s, _| {
+        assert_eq!(s.automation.plugins.installed.len(), 2)
+    });
     // The hook plugin rewrites proxied requests once enabled (registered on
     // the engine).
     update(&ui.state, cx, |s, cx| {
@@ -400,7 +460,8 @@ async fn plugins_install_enable_run_and_uninstall(cx: &mut TestAppContext) {
         let _ = s.engine();
         s.sync_automation_hook();
     });
-    ui.state.read_with(cx, |s, _| assert!(s.automation_hook_active()));
+    ui.state
+        .read_with(cx, |s, _| assert!(s.automation_hook_active()));
     update(&ui.state, cx, |s, cx| {
         assert!(s.uninstall_plugin("highlight-api-keys", cx));
         assert!(s.uninstall_plugin("add-request-id-header", cx));
@@ -413,7 +474,9 @@ async fn plugins_install_enable_run_and_uninstall(cx: &mut TestAppContext) {
     // Persisted: nothing installed after a reload.
     render(&ui, cx);
     update(&ui.state, cx, |s, cx| s.load_plugins(cx));
-    ui.state.read_with(cx, |s, _| assert!(s.automation.plugins.installed.is_empty()));
+    ui.state.read_with(cx, |s, _| {
+        assert!(s.automation.plugins.installed.is_empty())
+    });
 }
 
 #[gpui_kit::test]
@@ -438,9 +501,18 @@ async fn file_import_preview_rename_and_delete(cx: &mut TestAppContext) {
     ui.state.read_with(cx, |s, _| {
         let info = s.files.files.iter().find(|f| f.id == imported).unwrap();
         assert_eq!(info.lines, 5);
-        assert!(s.files.preview.as_ref().unwrap().text.starts_with("alice\nbob"));
+        assert!(
+            s.files
+                .preview
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("alice\nbob")
+        );
     });
-    update(&ui.state, cx, |s, cx| s.rename_file(&imported, "people.txt", cx));
+    update(&ui.state, cx, |s, cx| {
+        s.rename_file(&imported, "people.txt", cx)
+    });
     let renamed = FileId::Imported("people.txt".into());
     let id = renamed.clone();
     wait(&ui, cx, move |s| s.files.files.iter().any(|f| f.id == id)).await;

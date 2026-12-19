@@ -78,8 +78,9 @@ impl ScriptsPage {
             cx.subscribe(&editor, |this, input, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     let value = input.read(cx).value().to_string();
-                    this.state
-                        .update(cx, |s, cx| s.edit_script(cx, |script| script.source = value));
+                    this.state.update(cx, |s, cx| {
+                        s.edit_script(cx, |script| script.source = value)
+                    });
                 }
             }),
         ];
@@ -107,14 +108,15 @@ impl ScriptsPage {
                 s.revision,
                 s.selected_script().cloned(),
                 s.compile.clone(),
-                s.run.as_ref().and_then(|r| r.result.as_ref().ok()).and_then(|o| o.edited.clone()),
+                s.run
+                    .as_ref()
+                    .and_then(|r| r.result.as_ref().ok())
+                    .and_then(|o| o.edited.clone()),
             )
         };
         if revision != self.seen_revision {
             self.seen_revision = revision;
-            let (name, source) = script
-                .map(|s| (s.name, s.source))
-                .unwrap_or_default();
+            let (name, source) = script.map(|s| (s.name, s.source)).unwrap_or_default();
             self.name
                 .update(cx, |input, cx| input.set_value(name, window, cx));
             self.editor
@@ -169,28 +171,25 @@ impl ScriptsPage {
                         h_flex()
                             .w_full()
                             .gap_2()
-                            .child(
-                                div()
-                                    .size(px(7.))
-                                    .rounded_full()
-                                    .flex_shrink_0()
-                                    .bg(if script.enabled {
-                                        theme.success
-                                    } else {
-                                        theme.muted_foreground.opacity(0.4)
-                                    }),
-                            )
+                            .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(
+                                if script.enabled {
+                                    theme.success
+                                } else {
+                                    theme.muted_foreground.opacity(0.4)
+                                },
+                            ))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .child(div().text_sm().truncate().child(script.name.clone()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(if script.enabled { "Enabled" } else { "Disabled" }),
-                                    ),
+                                    .child(div().text_xs().text_color(muted).child(
+                                        if script.enabled {
+                                            "Enabled"
+                                        } else {
+                                            "Disabled"
+                                        },
+                                    )),
                             )
                             .child(
                                 Tag::color(kind_color(script.kind))
@@ -339,8 +338,8 @@ impl ScriptsPage {
                             .child(format!("on {}", target.label)),
                     )
                     .children(sent.iter().enumerate().rev().take(4).map(|(i, label)| {
-                        let selected = self.sent == Some(i)
-                            || (self.sent.is_none() && i + 1 == sent.len());
+                        let selected =
+                            self.sent == Some(i) || (self.sent.is_none() && i + 1 == sent.len());
                         Button::new(("sent-target", i))
                             .xsmall()
                             .when(selected, |b| b.primary())
@@ -361,7 +360,8 @@ impl ScriptsPage {
                             .loading(running)
                             .disabled(!can_run)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let target = this.state.read(cx).run_target(PageId::Scripts, this.sent);
+                                let target =
+                                    this.state.read(cx).run_target(PageId::Scripts, this.sent);
                                 this.state
                                     .update(cx, |s, cx| s.run_selected_script(target, cx));
                             })),
@@ -478,8 +478,9 @@ impl ScriptsPage {
                             .label("Enabled")
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 let checked = *checked;
-                                this.state
-                                    .update(cx, |s, cx| s.edit_script(cx, |sc| sc.enabled = checked));
+                                this.state.update(cx, |s, cx| {
+                                    s.edit_script(cx, |sc| sc.enabled = checked)
+                                });
                             })),
                     )
                     .child(
@@ -522,7 +523,13 @@ impl Render for ScriptsPage {
                     .min_h_0()
                     .items_start()
                     .child(self.render_list(cx))
-                    .child(div().flex_1().h_full().min_w_0().child(self.render_editor(cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .child(self.render_editor(cx)),
+                    )
                     .into_any_element()
             } else {
                 empty_state(

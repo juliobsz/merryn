@@ -368,7 +368,9 @@ impl ProxyPage {
                 d.dns.retain(|(h, _)| !h.eq_ignore_ascii_case(&host));
                 d.dns.push((host, addr));
             });
-            s.proxy.errors.retain(|k, _| !k.starts_with("dns_overrides"));
+            s.proxy
+                .errors
+                .retain(|k, _| !k.starts_with("dns_overrides"));
         });
         self.dns_error = None;
         self.dns_host
@@ -401,7 +403,9 @@ impl ProxyPage {
                                 d.dns.remove(i);
                             }
                         });
-                        s.proxy.errors.retain(|k, _| !k.starts_with("dns_overrides"));
+                        s.proxy
+                            .errors
+                            .retain(|k, _| !k.starts_with("dns_overrides"));
                     });
                 },
                 cx,
@@ -425,7 +429,11 @@ impl ProxyPage {
                 .w_full()
                 .gap_2()
                 .items_end()
-                .child(field("Host pattern", Input::new(&self.dns_host).small(), cx))
+                .child(field(
+                    "Host pattern",
+                    Input::new(&self.dns_host).small(),
+                    cx,
+                ))
                 .child(
                     v_flex()
                         .gap_1()
@@ -613,9 +621,9 @@ impl ProxyPage {
                         .small()
                         .icon(Icon::new(IconName::Plus))
                         .tooltip("Add certificate")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.add_client_cert(window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.add_client_cert(window, cx)),
+                        ),
                 ),
         )
         .when_some(self.cc_error.clone(), |this, e| {

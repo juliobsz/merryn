@@ -56,8 +56,8 @@ use gpui_kit::*;
 use workbench_core::browse::HistoryFilter;
 use workbench_core::project::PROJECT_FILE_EXTENSION;
 use workbench_core::{
-    CoreNotification, CredentialStore, ExchangeId, ProjectAction,
-    ProjectState, WorkbenchCore, WorkbenchSnapshot,
+    CoreNotification, CredentialStore, ExchangeId, ProjectAction, ProjectState, WorkbenchCore,
+    WorkbenchSnapshot,
 };
 
 use crate::pages::PageId;

@@ -43,6 +43,13 @@ fn fill_and_start(view: &WeakEntity<AppState>, cx: &mut AsyncApp, upstream: Stri
             roots,
         };
         this.set_first_listener_bind("127.0.0.1:0");
+        // Every other HTTPS host is intercepted by default; the unselected
+        // loopback origin stays opaque through the pass-through list.
+        if let Some(engine) = this.engine() {
+            let mut settings = engine.settings();
+            settings.pass_through = vec!["127.0.0.1".into()];
+            let _ = engine.apply_settings(settings);
+        }
         this.toggle_capture(cx);
     });
 }

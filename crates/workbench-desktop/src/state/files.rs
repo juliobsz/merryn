@@ -81,7 +81,8 @@ impl AppState {
                             .selected
                             .clone()
                             .filter(|id| this.files.files.iter().any(|f| &f.id == id));
-                        let selected = keep.or_else(|| this.files.files.first().map(|f| f.id.clone()));
+                        let selected =
+                            keep.or_else(|| this.files.files.first().map(|f| f.id.clone()));
                         this.files.selected = None;
                         if let Some(id) = selected {
                             this.select_file(id, cx);
@@ -189,9 +190,11 @@ impl AppState {
                     this.files.selected = Some(info.id);
                     this.load_files(cx);
                 }
-                Err(err) => {
-                    this.toast(ToastLevel::Error, format!("Could not import {name}: {err}"), cx)
-                }
+                Err(err) => this.toast(
+                    ToastLevel::Error,
+                    format!("Could not import {name}: {err}"),
+                    cx,
+                ),
             })
             .ok();
         })
@@ -203,7 +206,11 @@ impl AppState {
         match result {
             Ok(new_id) => {
                 self.files.selected = Some(new_id);
-                self.toast(ToastLevel::Success, format!("Renamed to {}.", name.trim()), cx);
+                self.toast(
+                    ToastLevel::Success,
+                    format!("Renamed to {}.", name.trim()),
+                    cx,
+                );
                 self.load_files(cx);
             }
             Err(err) => self.toast(ToastLevel::Error, format!("Could not rename: {err}"), cx),

@@ -10,11 +10,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use workbench_core::EngineHandle;
 use workbench_core::automation::plugin::{ActionKind, PluginManager};
 use workbench_core::automation::script::{Limits, Script, ScriptKind};
 use workbench_core::engine::{HookAction, HookContext, HookFuture, HookId, ProxyHooks};
 use workbench_core::net::{ParsedRequest, ParsedResponse};
-use workbench_core::EngineHandle;
 
 use crate::state::AppState;
 
@@ -43,7 +43,10 @@ impl AutomationHook {
     }
 
     fn manager(&self) -> Option<Arc<Mutex<PluginManager>>> {
-        self.plugins.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.plugins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 }
 
@@ -149,7 +152,9 @@ impl AppState {
             .flat_map(|p| {
                 p.actions
                     .iter()
-                    .filter(|(_, kind, sk)| *kind == ActionKind::Hook && *sk == ScriptKind::Transform)
+                    .filter(|(_, kind, sk)| {
+                        *kind == ActionKind::Hook && *sk == ScriptKind::Transform
+                    })
                     .map(|(name, _, _)| (p.manifest.id.clone(), name.clone()))
             })
             .collect();

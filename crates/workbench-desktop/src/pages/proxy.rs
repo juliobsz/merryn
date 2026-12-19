@@ -21,6 +21,9 @@ use crate::state::AppState;
 use crate::state::proxy_settings::{DEFAULT_BIND, SettingsDraft};
 use crate::widgets::{MessageKind, inline_message, page_header};
 
+/// Writes one text field into the settings draft.
+type DraftSetter = fn(&mut SettingsDraft, String);
+
 pub fn build(_: PageId, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| ProxyPage::new(window, cx)).into()
 }
@@ -103,7 +106,12 @@ impl ProxyPage {
         };
         let l_bind = text_input(window, cx, DEFAULT_BIND, DEFAULT_BIND.into());
         let l_tls_port = text_input(window, cx, "443", "443".into());
-        let pt_input = text_input(window, cx, "bank.example.com or *.example.com", String::new());
+        let pt_input = text_input(
+            window,
+            cx,
+            "bank.example.com or *.example.com",
+            String::new(),
+        );
         let extra_roots = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
@@ -149,7 +157,7 @@ impl ProxyPage {
 
         let mut subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify())];
         // Draft-bound text fields.
-        let bound: [(&Entity<InputState>, fn(&mut SettingsDraft, String)); 5] = [
+        let bound: [(&Entity<InputState>, DraftSetter); 5] = [
             (&up_host, |d, v| d.upstream_host = v),
             (&up_port, |d, v| d.upstream_port = v),
             (&up_user, |d, v| d.upstream_username = v),
@@ -168,17 +176,16 @@ impl ProxyPage {
                 }),
             );
         }
-        subscriptions.push(cx.subscribe(
-            &extra_roots,
-            |this, input, event: &InputEvent, cx| {
+        subscriptions.push(
+            cx.subscribe(&extra_roots, |this, input, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     let value = input.read(cx).value().to_string();
                     this.state.update(cx, |s, cx| {
                         s.edit_proxy_draft(cx, |d| d.extra_roots_pem = value);
                     });
                 }
-            },
-        ));
+            }),
+        );
         // Enter submits the small add forms.
         subscriptions.push(cx.subscribe_in(
             &pt_input,

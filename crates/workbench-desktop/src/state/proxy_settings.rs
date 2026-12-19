@@ -171,7 +171,10 @@ impl SettingsDraft {
             .collect();
         if listeners.is_empty() {
             *next_key += 1;
-            listeners.push(ListenerDraft::from_spec(*next_key, &ListenerSpec::default()));
+            listeners.push(ListenerDraft::from_spec(
+                *next_key,
+                &ListenerSpec::default(),
+            ));
         }
         let (upstream, host, port, user, pass, bypass) = match &settings.upstream_proxy {
             None => (
@@ -272,8 +275,8 @@ impl SettingsDraft {
                         0
                     }
                 };
-                let username = Some(self.upstream_username.trim().to_string())
-                    .filter(|u| !u.is_empty());
+                let username =
+                    Some(self.upstream_username.trim().to_string()).filter(|u| !u.is_empty());
                 let password = Some(self.upstream_password.clone()).filter(|p| !p.is_empty());
                 if password.is_some() && username.is_none() {
                     errors.insert(
@@ -484,11 +487,15 @@ impl AppState {
 
     /// Reads the open project's proxy settings into the form.
     pub(crate) fn load_proxy_settings(&mut self) {
-        let result = self.core.tool_store().map_err(|e| e.to_string()).and_then(|store| {
-            store
-                .get::<ProxySettings>(SETTINGS_COLLECTION, SETTINGS_DOCUMENT)
-                .map_err(|e| e.to_string())
-        });
+        let result = self
+            .core
+            .tool_store()
+            .map_err(|e| e.to_string())
+            .and_then(|store| {
+                store
+                    .get::<ProxySettings>(SETTINGS_COLLECTION, SETTINGS_DOCUMENT)
+                    .map_err(|e| e.to_string())
+            });
         match result {
             Ok(settings) => {
                 self.proxy.replace(settings.unwrap_or_default());

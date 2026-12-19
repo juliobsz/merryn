@@ -1,5 +1,6 @@
 //! Listener rows: status, start/stop, add/edit/remove.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
@@ -7,7 +8,6 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme, ColorName, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex,
 };
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -101,9 +101,11 @@ impl ProxyPage {
             return;
         }
         self.state.update(cx, |s, cx| {
-            s.edit_proxy_draft(cx, |d| match d.listeners.iter_mut().find(|r| r.key == key) {
-                Some(existing) => *existing = row,
-                None => d.listeners.push(row),
+            s.edit_proxy_draft(cx, |d| {
+                match d.listeners.iter_mut().find(|r| r.key == key) {
+                    Some(existing) => *existing = row,
+                    None => d.listeners.push(row),
+                }
             });
             s.proxy.errors.retain(|k, _| !k.starts_with("listeners["));
         });
@@ -197,9 +199,10 @@ impl ProxyPage {
                             })
                             .when(row.invisible, |this| {
                                 this.child(
-                                    Tag::color(ColorName::Violet)
-                                        .small()
-                                        .child(format!("Invisible · TLS {}", row.invisible_tls_port)),
+                                    Tag::color(ColorName::Violet).small().child(format!(
+                                        "Invisible · TLS {}",
+                                        row.invisible_tls_port
+                                    )),
                                 )
                             })
                             .when(row.auto_start, |this| {
