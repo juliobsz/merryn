@@ -49,6 +49,8 @@ pub struct WorkflowsPage {
     seen_revision: u64,
     /// Node whose configuration was last pushed into the inspector inputs.
     seen_node: Option<NodeId>,
+    /// Fit the graph once the canvas has been laid out.
+    pending_fit: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,6 +127,7 @@ impl WorkflowsPage {
             run_input,
             seen_revision: u64::MAX,
             seen_node: None,
+            pending_fit: false,
             _subscriptions: subscriptions,
         }
     }
@@ -197,8 +200,25 @@ impl WorkflowsPage {
                 .workflows
                 .selected_entry()
                 .map(|e| e.stored.workflow.clone());
-            if let Some(graph) = graph {
-                self.canvas.fit(&graph);
+            if graph.is_some() {
+                self.pending_fit = true;
+            }
+        }
+        if self.pending_fit {
+            let graph = self
+                .state
+                .read(cx)
+                .automation
+                .workflows
+                .selected_entry()
+                .map(|e| e.stored.workflow.clone());
+            match graph {
+                Some(graph) if self.canvas.bounds.get().size.width.as_f32() > 10. => {
+                    self.canvas.fit(&graph);
+                    self.pending_fit = false;
+                }
+                Some(_) => window.request_animation_frame(),
+                None => self.pending_fit = false,
             }
         }
         if let Some(id) = self.canvas.selected
@@ -304,24 +324,29 @@ impl WorkflowsPage {
             }
             let color = palette_color(&kind);
             let dark = theme.is_dark();
+            let dot = if dark { color.scale(400) } else { color.scale(600) };
+            let hover = theme.list_hover;
+            let fg = if has_graph {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            };
             palette_col = palette_col.child(
-                Button::new(("palette", index))
-                    .ghost()
-                    .xsmall()
-                    .w_full()
-                    .justify_start()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().size(px(7.)).rounded_full().bg(if dark {
-                                color.scale(400)
-                            } else {
-                                color.scale(600)
-                            }))
-                            .child(node_title(&kind)),
-                    )
-                    .disabled(!has_graph)
+                h_flex()
+                    .id(("palette", index))
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(fg)
+                    .when(has_graph, |this| this.cursor_pointer().hover(|s| s.bg(hover)))
+                    .child(div().size(px(7.)).rounded_full().bg(dot))
+                    .child(node_title(&kind))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.state.read(cx).automation.workflows.selected_entry().is_none() {
+                            return;
+                        }
                         let at = this.canvas.visible_center();
                         let kind = kind.clone();
                         let id = this

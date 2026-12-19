@@ -17,7 +17,7 @@ use crate::state::proxy_settings::{DEFAULT_BIND, ListenerDraft};
 use crate::widgets::{MessageKind, field_label, inline_message, section};
 
 impl ProxyPage {
-    pub(super) fn open_listener_form(
+    pub(crate) fn open_listener_form(
         &mut self,
         row: Option<ListenerDraft>,
         window: &mut Window,

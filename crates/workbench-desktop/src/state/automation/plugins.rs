@@ -97,6 +97,7 @@ pub(crate) struct PluginsState {
     pub(crate) catalog_error: Option<String>,
     pub(crate) output: Option<CommandOutput>,
     pub(crate) picking: bool,
+    writer: super::LatestWriter,
 }
 
 impl AppState {
@@ -173,11 +174,10 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .snapshot();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = store.put(COLLECTION, DOCUMENT, &snapshot);
-                })
-                .detach();
+            self.automation
+                .plugins
+                .writer
+                .write(store, COLLECTION, DOCUMENT, &snapshot, cx);
         }
         self.sync_automation_hook();
         cx.notify();

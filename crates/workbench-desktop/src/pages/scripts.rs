@@ -157,6 +157,7 @@ impl ScriptsPage {
         let scripts = state.automation.scripts.store.scripts.clone();
         let selected = state.automation.scripts.selected;
         let open = state.project_open();
+        let hooked = state.automation_hook_active();
         let theme = cx.theme();
         let mut list = v_flex().gap_0p5();
         for (i, script) in scripts.iter().enumerate() {
@@ -232,7 +233,14 @@ impl ScriptsPage {
                                     this.state.update(cx, |s, cx| s.add_script(kind, cx));
                                 }))
                         })),
-                    ),
+                    )
+                    .when(hooked, |this| {
+                        this.child(inline_message(
+                            MessageKind::Success,
+                            "Enabled transform scripts are rewriting proxied traffic.",
+                            cx,
+                        ))
+                    }),
             )
             .child(
                 div()

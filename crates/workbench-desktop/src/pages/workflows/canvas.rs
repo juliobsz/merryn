@@ -115,15 +115,6 @@ impl CanvasState {
         point(self.pan.x + p.x * self.zoom, self.pan.y + p.y * self.zoom)
     }
 
-    /// Graph position under a window point.
-    pub(crate) fn to_graph(&self, window_point: Point<Pixels>) -> Position {
-        let origin = self.bounds.get().origin;
-        Position {
-            x: ((window_point.x - origin.x).as_f32() - self.pan.x) / self.zoom,
-            y: ((window_point.y - origin.y).as_f32() - self.pan.y) / self.zoom,
-        }
-    }
-
     /// Graph position at the center of the visible canvas.
     pub(crate) fn visible_center(&self) -> Position {
         let size = self.bounds.get().size;
@@ -486,6 +477,7 @@ impl WorkflowsPage {
                             }
                         }),
                     )
+                    .test_support()
                     .into_any_element(),
                 None => div().into_any_element(),
             });
@@ -519,6 +511,7 @@ impl WorkflowsPage {
                             cx.notify();
                         }),
                     )
+                    .test_support()
                     .into_any_element(),
                 None => div().into_any_element(),
             });

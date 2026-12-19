@@ -177,3 +177,37 @@ pub(crate) fn new_doc_id(prefix: &str) -> String {
         .unwrap_or_default();
     format!("{prefix}-{ms:x}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
+
+/// Writes a tool-store document off the UI thread so that the newest value
+/// always lands last, however the background writes interleave.
+#[derive(Clone, Default)]
+pub(crate) struct LatestWriter {
+    latest: Arc<std::sync::Mutex<Option<String>>>,
+    lock: Arc<std::sync::Mutex<()>>,
+}
+
+impl LatestWriter {
+    pub(crate) fn write<T: serde::Serialize, V: 'static>(
+        &self,
+        store: workbench_core::ToolStore,
+        collection: &'static str,
+        id: &'static str,
+        value: &T,
+        cx: &mut Context<V>,
+    ) {
+        let Ok(json) = serde_json::to_string(value) else {
+            return;
+        };
+        *self.latest.lock().unwrap_or_else(|p| p.into_inner()) = Some(json);
+        let this = self.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _guard = this.lock.lock().unwrap_or_else(|p| p.into_inner());
+                let next = this.latest.lock().unwrap_or_else(|p| p.into_inner()).take();
+                if let Some(json) = next {
+                    let _ = store.put_raw(collection, id, &json);
+                }
+            })
+            .detach();
+    }
+}

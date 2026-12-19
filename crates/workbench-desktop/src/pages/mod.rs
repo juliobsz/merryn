@@ -19,9 +19,13 @@
 //!
 //! Pages talk to the core only through [`crate::state::AppState`].
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod automation_shots;
 pub mod dashboard;
+pub mod files;
 pub mod history;
 pub mod placeholder;
+pub mod plugins;
 pub mod projects;
 pub mod proxy;
 pub mod scope;
@@ -418,9 +422,8 @@ pub static PAGES: &[PageMeta] = &[
         "Plugins",
         Automation,
         Puzzle,
-        "Install and manage plugins",
-        placeholder::build,
-        ["Local plugin catalog", "Permissions per plugin"]
+        "Install and manage plugins and the local catalog",
+        plugins::build
     ),
     page!(
         Environment,
@@ -440,8 +443,7 @@ pub static PAGES: &[PageMeta] = &[
         Workspace,
         FolderOpen,
         "Wordlists and other files used in tests",
-        placeholder::build,
-        ["Wordlist library", "Upload and preview"]
+        files::build
     ),
     page!(
         Settings,
