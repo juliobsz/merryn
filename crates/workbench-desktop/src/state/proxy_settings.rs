@@ -467,6 +467,7 @@ impl AppState {
         self.listeners.reset();
         self.proxy = ProxySettingsState::default();
         self.automation = super::automation::AutomationState::default();
+        self.match_replace = super::match_replace::MatchReplaceState::default();
     }
 
     /// Loads per-project proxy and automation state after a project job,

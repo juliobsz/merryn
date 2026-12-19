@@ -1,5 +1,6 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -50,6 +51,14 @@ impl InterceptPage {
             _subscriptions: vec![observe, subscription],
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn raw_editor_state(
+        &self,
+        cx: &App,
+    ) -> Entity<gpui_kit::component::input::EditorState> {
+        self.editor.read(cx).raw_state().clone()
+    }
 }
 
 impl Render for InterceptPage {
@@ -91,6 +100,14 @@ impl Render for InterceptPage {
                     .py_3()
                     .child(format!("Pending ({})", items.len())),
             )
+            .when(items.is_empty(), |list| {
+                list.child(crate::widgets::empty_state(
+                    gpui_kit::assets::IconName::Inbox,
+                    "No pending messages",
+                    "Turn on request or response interception to pause traffic here.",
+                    cx,
+                ))
+            })
             .children(items.iter().map(|item| {
                 let id = item.id;
                 let label = match item.direction {
@@ -222,25 +239,21 @@ impl Render for InterceptPage {
                     })),
             )
             .child(
-                Button::new("requests")
-                    .label(if queue.as_ref().is_some_and(|q| q.requests_enabled()) {
-                        "Requests on"
-                    } else {
-                        "Requests off"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                Switch::new("requests")
+                    .small()
+                    .checked(queue.as_ref().is_some_and(|q| q.requests_enabled()))
+                    .label("Requests")
+                    .on_click(cx.listener(|this, _: &bool, _, cx| {
                         this.state
                             .update(cx, |s, cx| s.toggle_intercept_requests(cx))
                     })),
             )
             .child(
-                Button::new("responses")
-                    .label(if queue.as_ref().is_some_and(|q| q.responses_enabled()) {
-                        "Responses on"
-                    } else {
-                        "Responses off"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                Switch::new("responses")
+                    .small()
+                    .checked(queue.as_ref().is_some_and(|q| q.responses_enabled()))
+                    .label("Responses")
+                    .on_click(cx.listener(|this, _: &bool, _, cx| {
                         this.state
                             .update(cx, |s, cx| s.toggle_intercept_responses(cx))
                     })),
