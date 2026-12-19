@@ -9125,6 +9125,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "workbench-server"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.10.5",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+ "workbench-core",
+]
+
+[[package]]
 name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
