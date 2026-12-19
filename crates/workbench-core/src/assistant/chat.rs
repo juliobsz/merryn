@@ -46,6 +46,33 @@ impl Assistant {
         }
     }
 
+    /// Continue a saved conversation. `messages` must come from
+    /// [`Assistant::messages`] of a conversation with the same protocol. A
+    /// trailing reply whose tool calls were never resolved is dropped, so the
+    /// next provider request is well formed.
+    pub fn resume(provider: Provider, tools: Tools, mut messages: Vec<Value>) -> Self {
+        let dangling = |m: &Value| {
+            m["role"] == "assistant"
+                && (m["tool_calls"].as_array().is_some_and(|c| !c.is_empty())
+                    || m["content"]
+                        .as_array()
+                        .is_some_and(|b| b.iter().any(|b| b["type"] == "tool_use")))
+        };
+        while messages.last().is_some_and(dangling) {
+            messages.pop();
+        }
+        Self {
+            messages,
+            ..Self::new(provider, tools)
+        }
+    }
+
+    /// Provider messages so far, for saving the conversation. Contains user
+    /// prompts and redacted tool results, never the API key.
+    pub fn messages(&self) -> &[Value] {
+        &self.messages
+    }
+
     pub fn prompt(&mut self, text: &str) -> Result<(), String> {
         if !self.calls.is_empty() {
             return Err("resolve the pending tool call first".into());
