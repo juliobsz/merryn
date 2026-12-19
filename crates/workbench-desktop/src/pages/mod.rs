@@ -19,10 +19,13 @@
 //!
 //! Pages talk to the core only through [`crate::state::AppState`].
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod automation_shots;
 pub mod comparer;
 pub mod dashboard;
 pub mod decoder;
 pub mod environment;
+pub mod files;
 pub mod findings;
 pub mod history;
 pub mod intercept;
@@ -33,6 +36,7 @@ pub mod organizer;
 #[path = "../state/scanner.rs"]
 pub(crate) mod passive;
 pub mod placeholder;
+pub mod plugins;
 pub mod projects;
 pub mod proxy;
 pub mod replay;
@@ -41,10 +45,12 @@ pub mod reports;
 pub(crate) mod results;
 pub mod scanner;
 pub mod scope;
+pub mod scripts;
 pub mod search;
 pub mod settings;
 pub mod sitemap;
 pub mod websockets;
+pub mod workflows;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{AnyView, App, Window};
@@ -182,7 +188,7 @@ pub static PAGES: &[PageMeta] = &[
         "Proxy",
         Proxy,
         Server,
-        "Listener, HTTPS inspection and the project CA",
+        "Listeners, TLS, upstream proxy, DNS and the project CA",
         proxy::build
     ),
     page!(
@@ -391,27 +397,24 @@ pub static PAGES: &[PageMeta] = &[
         "Workflows",
         Automation,
         Workflow,
-        "Chain tools into repeatable workflows",
-        placeholder::build,
-        ["Visual workflow builder", "Triggers on captured traffic"]
+        "Visual node graphs run by hand or on new traffic",
+        workflows::build
     ),
     page!(
         Scripts,
         "Scripts",
         Automation,
         FileCode,
-        "Scripts that transform and analyze traffic",
-        placeholder::build,
-        ["Script editor", "Hooks in proxy, replay and scanner"]
+        "Scripts that filter, transform and analyze traffic",
+        scripts::build
     ),
     page!(
         Plugins,
         "Plugins",
         Automation,
         Puzzle,
-        "Install and manage plugins",
-        placeholder::build,
-        ["Local plugin catalog", "Permissions per plugin"]
+        "Install and manage plugins and the local catalog",
+        plugins::build
     ),
     page!(
         Environment,
@@ -427,8 +430,7 @@ pub static PAGES: &[PageMeta] = &[
         Workspace,
         FolderOpen,
         "Wordlists and other files used in tests",
-        placeholder::build,
-        ["Wordlist library", "Upload and preview"]
+        files::build
     ),
     page!(
         Settings,

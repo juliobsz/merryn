@@ -9195,8 +9195,10 @@ dependencies = [
  "gpui-pre-apple",
  "jiff",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
+ "tokio",
  "url",
  "workbench-core",
 ]
