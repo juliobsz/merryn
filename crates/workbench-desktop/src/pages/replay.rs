@@ -42,7 +42,13 @@ use crate::widgets::{
 
 actions!(
     replay,
-    [SendRequest, NewSession, CloseSession, ToggleInspector, ImportCurl]
+    [
+        SendRequest,
+        NewSession,
+        CloseSession,
+        ToggleInspector,
+        ImportCurl
+    ]
 );
 
 struct KeysBound;
@@ -74,6 +80,8 @@ pub(crate) struct SessionView {
     pub(crate) response: Entity<MessageEditor>,
     pub(crate) target: Entity<TargetBar>,
     pub(crate) inspector: Entity<InspectorPanel>,
+    /// Read-only inspector of the shown response.
+    pub(crate) response_inspector: Entity<InspectorPanel>,
     /// Runtime revision last pushed into the widgets.
     revision: Option<u64>,
     /// History entry (index, seq) the response editor shows.
@@ -87,6 +95,8 @@ pub struct ReplayPage {
     state: Entity<AppState>,
     pub(crate) views: HashMap<String, SessionView>,
     pub(crate) inspector_open: bool,
+    /// The inspector shows the response instead of the request.
+    pub(crate) inspect_response: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -106,6 +116,7 @@ impl ReplayPage {
             state,
             views: HashMap::new(),
             inspector_open: false,
+            inspect_response: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -135,11 +146,17 @@ impl ReplayPage {
             MessageEditor::new(format!("replay-request-{id}"), "Request", true, window, cx)
         });
         let response = cx.new(|cx| {
-            MessageEditor::new(format!("replay-response-{id}"), "Response", false, window, cx)
-                .empty_text(
-                    "No response yet",
-                    "Press Send (⌘↵) to send the request. Every send is kept in the history.",
-                )
+            MessageEditor::new(
+                format!("replay-response-{id}"),
+                "Response",
+                false,
+                window,
+                cx,
+            )
+            .empty_text(
+                "No response yet",
+                "Press Send (⌘↵) to send the request. Every send is kept in the history.",
+            )
         });
         let target = cx.new(|cx| TargetBar::new(format!("replay-target-{id}"), window, cx));
         let inspector = cx.new(|cx| {
@@ -147,6 +164,15 @@ impl ReplayPage {
                 format!("replay-inspector-{id}"),
                 InspectedMessage::Request,
                 true,
+                window,
+                cx,
+            )
+        });
+        let response_inspector = cx.new(|cx| {
+            InspectorPanel::new(
+                format!("replay-response-inspector-{id}"),
+                InspectedMessage::Response,
+                false,
                 window,
                 cx,
             )
@@ -174,16 +200,19 @@ impl ReplayPage {
             },
             {
                 let id = id.to_string();
-                cx.subscribe(&target, move |this, _, event: &TargetBarEvent, cx| match event {
-                    TargetBarEvent::Changed(spec) => {
-                        let spec = spec.clone();
-                        this.state
-                            .update(cx, |s, cx| s.replay_set_target(&id, spec, cx));
-                    }
-                    TargetBarEvent::Submit => {
-                        this.state.update(cx, |s, cx| s.replay_send(&id, cx));
-                    }
-                })
+                cx.subscribe(
+                    &target,
+                    move |this, _, event: &TargetBarEvent, cx| match event {
+                        TargetBarEvent::Changed(spec) => {
+                            let spec = spec.clone();
+                            this.state
+                                .update(cx, |s, cx| s.replay_set_target(&id, spec, cx));
+                        }
+                        TargetBarEvent::Submit => {
+                            this.state.update(cx, |s, cx| s.replay_send(&id, cx));
+                        }
+                    },
+                )
             },
             {
                 let id = id.to_string();
@@ -202,6 +231,7 @@ impl ReplayPage {
                 response,
                 target,
                 inspector,
+                response_inspector,
                 revision: None,
                 response_key: None,
                 highlight_key: None,
@@ -232,22 +262,23 @@ impl ReplayPage {
         };
         let revision = state.replay.runtime(&id).map_or(0, |r| r.revision);
         let env_revision = state.environment.revision;
-        let shown = state
-            .replay
-            .shown_entry(&id)
-            .map(|(ix, e)| ((ix, e.seq), response_message(e)));
+        let shown = state.replay.shown_entry(&id).map(|(ix, e)| {
+            let raw = match &e.outcome {
+                SendOutcome::Response { raw, .. } => {
+                    Some(String::from_utf8_lossy(raw).into_owned())
+                }
+                SendOutcome::Failed { .. } => None,
+            };
+            ((ix, e.seq), (response_message(e), raw))
+        });
         let request_text = session.request.clone();
         let target = session.target.clone();
         let highlights = (request_text.clone(), env_revision);
         let unknown: Vec<(std::ops::Range<usize>, bool)> = variable_refs(&request_text)
             .into_iter()
             .map(|r| {
-                let known = is_dynamic(&r.name)
-                    || state
-                        .environment
-                        .envs
-                        .lookup(None, &r.name)
-                        .is_some();
+                let known =
+                    is_dynamic(&r.name) || state.environment.envs.lookup(None, &r.name).is_some();
                 (r.range, known)
             })
             .collect();
@@ -264,9 +295,11 @@ impl ReplayPage {
         let key = shown.as_ref().map(|(k, _)| *k);
         if view.response_key != key {
             view.response_key = key;
-            let message = shown.and_then(|(_, m)| m);
+            let (message, raw) = shown.map(|(_, m)| m).unwrap_or_default();
             view.response
                 .update(cx, |e, cx| e.set_message(message, window, cx));
+            view.response_inspector
+                .update(cx, |i, cx| i.set_text(raw.as_deref(), window, cx));
         }
         if view.highlight_key.as_ref() != Some(&highlights) {
             view.highlight_key = Some(highlights);
@@ -386,7 +419,11 @@ impl ReplayPage {
                     .small()
                     .outline()
                     .icon(Icon::new(gpui_kit::assets::IconName::Variable))
-                    .label(active_env.clone().unwrap_or_else(|| "No environment".into()))
+                    .label(
+                        active_env
+                            .clone()
+                            .unwrap_or_else(|| "No environment".into()),
+                    )
                     .tooltip("Active environment for {{variables}}")
                     .dropdown_caret(true)
                     .disabled(!open)
@@ -490,7 +527,9 @@ impl ReplayPage {
                             .disabled(shown.is_none_or(|i| i == 0))
                             .on_click({
                                 let (state, sid) = (page_state.clone(), sid.clone());
-                                move |_, _, cx| state.update(cx, |s, cx| s.replay_step(&sid, -1, cx))
+                                move |_, _, cx| {
+                                    state.update(cx, |s, cx| s.replay_step(&sid, -1, cx))
+                                }
                             }),
                     )
                     .child(
@@ -569,7 +608,9 @@ impl ReplayPage {
                     true,
                 )
             }
-            SessionNotice::Invalid(message) => (MessageKind::Error, format!("Not sent: {message}"), false),
+            SessionNotice::Invalid(message) => {
+                (MessageKind::Error, format!("Not sent: {message}"), false)
+            }
             SessionNotice::Cancelled => (
                 MessageKind::Info,
                 "Send cancelled. The engine may still record the exchange in HTTP History.".into(),
@@ -652,15 +693,22 @@ impl ReplayPage {
             (None, None) => None,
         };
         let failed = shown.as_ref().and_then(|(_, e)| match &e.outcome {
-            SendOutcome::Failed { kind, message, .. } => Some((kind.title(), message.clone())),
+            SendOutcome::Failed { kind, message, .. } => {
+                Some((kind.title(), failure_text(*kind, message)))
+            }
             SendOutcome::Response { .. } => None,
         });
         let body = match failed {
             Some((title, message)) if sending.is_none() => v_flex()
                 .size_full()
                 .child(
-                    empty_state(gpui_kit::assets::IconName::TriangleAlert, title, message, cx)
-                        .text_color(fg),
+                    empty_state(
+                        gpui_kit::assets::IconName::TriangleAlert,
+                        title,
+                        message,
+                        cx,
+                    )
+                    .text_color(fg),
                 )
                 .into_any_element(),
             _ => view.response.clone().into_any_element(),
@@ -684,7 +732,10 @@ impl ReplayPage {
             SendOutcome::Response { raw, total, .. } => {
                 let parsed = ParsedResponse::parse(raw).ok();
                 let status = parsed.as_ref().map(|r| r.status);
-                let reason = parsed.as_ref().map(|r| r.reason.clone()).unwrap_or_default();
+                let reason = parsed
+                    .as_ref()
+                    .map(|r| r.reason.clone())
+                    .unwrap_or_default();
                 let body = parsed.as_ref().map_or(*total, |r| r.body.len() as u64);
                 row = row
                     .child(status_tag(status))
@@ -705,22 +756,27 @@ impl ReplayPage {
             }
         }
         if !entry.redirects.is_empty() {
+            // After redirects the final URL is worth showing.
             let n = entry.redirects.len();
-            row = row.child(
-                div()
-                    .text_color(text_color(ColorName::Sky, cx))
-                    .child(format!("{n} redirect{}", if n == 1 { "" } else { "s" })),
-            );
+            row = row
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(text_color(ColorName::Sky, cx))
+                        .child(format!("{n} redirect{}", if n == 1 { "" } else { "s" })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono)
+                        .child(entry.url.clone()),
+                );
+        } else {
+            row = row.child(div().flex_1());
         }
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(mono)
-                .child(entry.url.clone()),
-        );
-        row = row.child(div().child(format_time(entry.at_ms)));
+        row = row.child(div().flex_shrink_0().child(format_time(entry.at_ms)));
         row.when_some(exchange, |this, exchange| {
             this.child(
                 Button::new("reveal-exchange")
@@ -783,16 +839,32 @@ impl ReplayPage {
                                         .child("INSPECTOR"),
                                 )
                                 .child(
+                                    TabBar::new("inspector-target")
+                                        .segmented()
+                                        .xsmall()
+                                        .selected_index(usize::from(self.inspect_response))
+                                        .child(Tab::new().label("Request"))
+                                        .child(Tab::new().label("Response"))
+                                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                            this.inspect_response = *ix == 1;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
                                     Button::new("close-inspector")
                                         .xsmall()
                                         .ghost()
                                         .icon(Icon::new(gpui_kit::assets::IconName::X))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_inspector(cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_inspector(cx)),
+                                        ),
                                 ),
                         )
-                        .child(div().flex_1().min_h_0().child(view.inspector.clone())),
+                        .child(div().flex_1().min_h_0().child(if self.inspect_response {
+                            view.response_inspector.clone()
+                        } else {
+                            view.inspector.clone()
+                        })),
                 ),
             )
         });
@@ -901,7 +973,9 @@ fn history_menu(
         menu = menu.item(
             PopupMenuItem::new(item.label.clone())
                 .checked(shown == Some(ix))
-                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.replay_show_entry(&id, ix, cx))),
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| s.replay_show_entry(&id, ix, cx))
+                }),
         );
     }
     menu
@@ -915,16 +989,20 @@ fn options_menu(
 ) -> gpui_kit::component::menu::PopupMenu {
     let toggle = |label: &'static str, on: bool, f: fn(&mut SendSettings)| {
         let (state, id) = (state.clone(), id.to_string());
-        PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
-            let mut next = settings;
-            f(&mut next);
-            state.update(cx, |s, cx| s.replay_set_settings(&id, next, cx));
-        })
+        PopupMenuItem::new(label)
+            .checked(on)
+            .on_click(move |_, _, cx| {
+                let mut next = settings;
+                f(&mut next);
+                state.update(cx, |s, cx| s.replay_set_settings(&id, next, cx));
+            })
     };
     menu.min_w(px(260.))
-        .item(toggle("Raw: send bytes exactly as written", settings.raw, |s| {
-            s.raw = !s.raw
-        }))
+        .item(toggle(
+            "Raw: send bytes exactly as written",
+            settings.raw,
+            |s| s.raw = !s.raw,
+        ))
         .item(toggle(
             "Update Content-Length",
             settings.auto_content_length && !settings.raw,
@@ -967,16 +1045,46 @@ fn env_menu(
     menu.separator().item(
         PopupMenuItem::new("Manage environments…")
             .icon(Icon::new(gpui_kit::assets::IconName::Variable))
-            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.navigate(PageId::Environment, cx))),
+            .on_click(move |_, _, cx| {
+                state.update(cx, |s, cx| s.navigate(PageId::Environment, cx))
+            }),
     )
 }
 
 fn format_elapsed(ms: u64) -> String {
-    if ms < 1000 {
+    if ms == 0 {
+        "<1 ms".into()
+    } else if ms < 1000 {
         format!("{ms} ms")
     } else {
         format!("{:.2} s", ms as f64 / 1000.0)
     }
+}
+
+/// A failure's message, capitalized, with a hint at what to check.
+fn failure_text(kind: crate::state::replay::FailureKind, message: &str) -> String {
+    use crate::state::replay::FailureKind;
+    let mut chars = message.trim().chars();
+    let message = match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    };
+    let message = if message.ends_with('.') {
+        message
+    } else {
+        format!("{message}.")
+    };
+    let hint = match kind {
+        FailureKind::Connect => {
+            " Check the host and port, DNS overrides and the upstream proxy in Proxy settings."
+        }
+        FailureKind::Tls => " Check the scheme, the SNI override and client certificates.",
+        FailureKind::Timeout => {
+            " The server may be slow or waiting for more request bytes (check Content-Length)."
+        }
+        _ => "",
+    };
+    format!("{message}{hint}")
 }
 
 /// The response of a send as an editor message (`None` for failures).
@@ -1080,9 +1188,9 @@ impl Render for ReplayPage {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
-            .on_action(cx.listener(|_, _: &ImportCurl, window, cx| {
-                dialogs::open_curl_import(window, cx)
-            }))
+            .on_action(
+                cx.listener(|_, _: &ImportCurl, window, cx| dialogs::open_curl_import(window, cx)),
+            )
             .child(list)
             .child(
                 v_flex()
@@ -1091,15 +1199,13 @@ impl Render for ReplayPage {
                     .h_full()
                     .child(header)
                     .when_some(error, |this, error| {
-                        this.child(
-                            div()
-                                .px_3()
-                                .py_1()
-                                .child(inline_message(MessageKind::Warning, error, cx)),
-                        )
+                        this.child(div().px_3().py_1().child(inline_message(
+                            MessageKind::Warning,
+                            error,
+                            cx,
+                        )))
                     })
                     .child(div().flex_1().min_h_0().child(content)),
             )
     }
 }
-

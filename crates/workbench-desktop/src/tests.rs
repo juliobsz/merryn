@@ -24,7 +24,7 @@ use crate::state::send_to::ExchangeAction;
 use crate::state::{AppState, StartupProject};
 use crate::test_support::Fixture;
 
-mod replay;
+pub(crate) mod replay;
 
 const WAIT: Duration = Duration::from_secs(30);
 

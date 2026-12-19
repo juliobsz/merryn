@@ -16,7 +16,9 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, TextDecoration, TextDecorationCollection};
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEvent, TextDecoration, TextDecorationCollection,
+};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -179,18 +181,20 @@ impl MessageEditor {
         });
         // An editable editor keeps its start line current while typing.
         let subscriptions = if editable {
-            vec![cx.subscribe(&raw, |this: &mut Self, raw, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change)
-                    && let Some(message) = &mut this.message
-                {
-                    let text = raw.read(cx).value();
-                    let line = text.lines().next().unwrap_or_default();
-                    if message.start_line != line {
-                        message.start_line = line.to_string();
-                        cx.notify();
+            vec![
+                cx.subscribe(&raw, |this: &mut Self, raw, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(message) = &mut this.message
+                    {
+                        let text = raw.read(cx).value();
+                        let line = text.lines().next().unwrap_or_default();
+                        if message.start_line != line {
+                            message.start_line = line.to_string();
+                            cx.notify();
+                        }
                     }
-                }
-            })]
+                }),
+            ]
         } else {
             Vec::new()
         };
@@ -267,9 +271,9 @@ impl MessageEditor {
             Some(collection) => collection.set(decorations, cx),
             None if decorations.is_empty() => {}
             None => {
-                let collection = self
-                    .raw
-                    .update(cx, |state, cx| state.create_decorations_collection(decorations, cx));
+                let collection = self.raw.update(cx, |state, cx| {
+                    state.create_decorations_collection(decorations, cx)
+                });
                 self.highlights = Some(collection);
             }
         }

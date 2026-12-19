@@ -28,10 +28,17 @@ pub(super) fn session_menu(
             let (state, id, name) = (state.clone(), id.to_string(), s.name.clone());
             PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
                 let (state, id) = (state.clone(), id.clone());
-                prompt_name(window, cx, "Rename session", &name, "Rename", move |text, _, cx| {
-                    state.update(cx, |s, cx| s.replay_rename(&id, &text, cx));
-                    !text.trim().is_empty()
-                });
+                prompt_name(
+                    window,
+                    cx,
+                    "Rename session",
+                    &name,
+                    "Rename",
+                    move |text, _, cx| {
+                        state.update(cx, |s, cx| s.replay_rename(&id, &text, cx));
+                        !text.trim().is_empty()
+                    },
+                );
             })
         })
         .item({
@@ -55,30 +62,45 @@ pub(super) fn session_menu(
         );
     }
     menu = menu.separator().label("Move to");
-    for (cid, cname) in std::iter::once((None, "Unsorted".to_string()))
-        .chain(s.collections.iter().map(|(i, n)| (Some(i.clone()), n.clone())))
-    {
+    for (cid, cname) in std::iter::once((None, "Unsorted".to_string())).chain(
+        s.collections
+            .iter()
+            .map(|(i, n)| (Some(i.clone()), n.clone())),
+    ) {
         let (state, id) = (state.clone(), id.to_string());
         let checked = s.collection == cid;
-        menu = menu.item(PopupMenuItem::new(cname).checked(checked).on_click(
-            move |_, _, cx| {
-                state.update(cx, |s, cx| s.replay_move_to_collection(&id, cid.as_deref(), cx))
-            },
-        ));
+        menu = menu.item(
+            PopupMenuItem::new(cname)
+                .checked(checked)
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| {
+                        s.replay_move_to_collection(&id, cid.as_deref(), cx)
+                    })
+                }),
+        );
     }
     {
         let state = state.clone();
         let id = id.to_string();
-        menu = menu.item(PopupMenuItem::new("New collection…").on_click(move |_, window, cx| {
-            let (state, id) = (state.clone(), id.clone());
-            prompt_name(window, cx, "New collection", "", "Create", move |text, _, cx| {
-                state.update(cx, |s, cx| {
-                    let c = s.replay_new_collection(&text, cx);
-                    s.replay_move_to_collection(&id, Some(&c), cx);
-                });
-                true
-            });
-        }));
+        menu = menu.item(
+            PopupMenuItem::new("New collection…").on_click(move |_, window, cx| {
+                let (state, id) = (state.clone(), id.clone());
+                prompt_name(
+                    window,
+                    cx,
+                    "New collection",
+                    "",
+                    "Create",
+                    move |text, _, cx| {
+                        state.update(cx, |s, cx| {
+                            let c = s.replay_new_collection(&text, cx);
+                            s.replay_move_to_collection(&id, Some(&c), cx);
+                        });
+                        true
+                    },
+                );
+            }),
+        );
     }
     let (state, id) = (state.clone(), id.to_string());
     menu.separator().item(
@@ -117,19 +139,31 @@ fn collection_menu(menu: PopupMenu, state: &Entity<AppState>, id: &str, name: &s
         let (state, id, name) = (state.clone(), id.to_string(), name.to_string());
         PopupMenuItem::new("Rename collection…").on_click(move |_, window, cx| {
             let (state, id) = (state.clone(), id.clone());
-            prompt_name(window, cx, "Rename collection", &name, "Rename", move |text, _, cx| {
-                state.update(cx, |s, cx| s.replay_rename_collection(&id, &text, cx));
-                !text.trim().is_empty()
-            });
+            prompt_name(
+                window,
+                cx,
+                "Rename collection",
+                &name,
+                "Rename",
+                move |text, _, cx| {
+                    state.update(cx, |s, cx| s.replay_rename_collection(&id, &text, cx));
+                    !text.trim().is_empty()
+                },
+            );
         })
     };
     let (state, id) = (state.clone(), id.to_string());
     menu.item(rename).item(
         PopupMenuItem::new("Delete collection (keeps sessions)")
             .danger()
-            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.replay_delete_collection(&id, cx))),
+            .on_click(move |_, _, cx| {
+                state.update(cx, |s, cx| s.replay_delete_collection(&id, cx))
+            }),
     )
 }
+
+/// A collection (`None`: unsorted) and its session items.
+type Group = (Option<(String, String)>, Vec<SidebarMenuItem>);
 
 pub(super) fn render_list(state: &Entity<AppState>, cx: &mut Context<ReplayPage>) -> AnyElement {
     let app = state.read(cx);
@@ -138,7 +172,7 @@ pub(super) fn render_list(state: &Entity<AppState>, cx: &mut Context<ReplayPage>
     let open = app.project_open();
     let theme = cx.theme();
     let muted_fg = theme.muted_foreground;
-    let mut groups: Vec<(Option<(String, String)>, Vec<SidebarMenuItem>)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let collections: Vec<Option<(String, String)>> = std::iter::once(None)
         .chain(
             replay
@@ -220,12 +254,19 @@ pub(super) fn render_list(state: &Entity<AppState>, cx: &mut Context<ReplayPage>
                         let state = state.clone();
                         move |_, window, cx| {
                             let state = state.clone();
-                            prompt_name(window, cx, "New collection", "", "Create", move |text, _, cx| {
-                                state.update(cx, |s, cx| {
-                                    s.replay_new_collection(&text, cx);
-                                });
-                                true
-                            });
+                            prompt_name(
+                                window,
+                                cx,
+                                "New collection",
+                                "",
+                                "Create",
+                                move |text, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.replay_new_collection(&text, cx);
+                                    });
+                                    true
+                                },
+                            );
                         }
                     }),
             )
@@ -254,7 +295,7 @@ pub(super) fn render_list(state: &Entity<AppState>, cx: &mut Context<ReplayPage>
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(div().p_2().child(header))
+            .child(div().px_2().pt(px(6.)).child(header))
             .child(
                 div()
                     .px_4()
@@ -302,4 +343,3 @@ pub(super) fn render_list(state: &Entity<AppState>, cx: &mut Context<ReplayPage>
         }))
         .into_any_element()
 }
-

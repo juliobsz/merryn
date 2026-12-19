@@ -143,8 +143,9 @@ impl InspectorPanel {
             return Ok(Vec::new());
         };
         match self.kind {
-            InspectedMessage::Request => inspector::inspect_raw(text.as_bytes())
-                .map_err(|_| "The request can't be inspected: it is not a valid HTTP request.".into()),
+            InspectedMessage::Request => inspector::inspect_raw(text.as_bytes()).map_err(|_| {
+                "The request can't be inspected: it is not a valid HTTP request.".into()
+            }),
             InspectedMessage::Response => ParsedResponse::parse(text.as_bytes())
                 .map(|r| inspector::inspect_response(&r))
                 .map_err(|_| "The response can't be inspected.".into()),
@@ -355,9 +356,9 @@ impl Render for InspectorPanel {
                                 .gap_1p5()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(muted))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_group(label, cx)
-                                }))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.toggle_group(label, cx)),
+                                )
                                 .child(
                                     Icon::new(if collapsed {
                                         gpui_kit::assets::IconName::ChevronRight
