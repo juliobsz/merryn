@@ -294,7 +294,7 @@ impl UpstreamTlsConnector {
             .await
         {
             Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(err)) => Err(classify_io_error(&err)),
+            Ok(Err(err)) => Err(classify_tls_io_error(&err)),
             Err(_elapsed) => Err(handshake_failed("timeout")),
         }
     }
@@ -357,7 +357,7 @@ fn handshake_failed(detail: &str) -> UpstreamTlsError {
 
 /// Classifies a tokio-rustls handshake error. rustls errors arrive wrapped
 /// in an `io::Error`; anything else is an I/O failure.
-fn classify_io_error(err: &std::io::Error) -> UpstreamTlsError {
+pub(crate) fn classify_tls_io_error(err: &std::io::Error) -> UpstreamTlsError {
     match err
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
@@ -370,7 +370,7 @@ fn classify_io_error(err: &std::io::Error) -> UpstreamTlsError {
 /// Maps a rustls error to a trust category and a fixed, secret-free label.
 /// The contextual variants carry presented names and validity times; only
 /// the variant name is kept.
-fn classify_rustls_error(err: &rustls::Error) -> UpstreamTlsError {
+pub(crate) fn classify_rustls_error(err: &rustls::Error) -> UpstreamTlsError {
     use UpstreamTrustCategory as C;
     let (category, label): (C, &str) = match err {
         rustls::Error::InvalidCertificate(cert) => match cert {

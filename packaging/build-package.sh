@@ -53,9 +53,18 @@ flags=${RUSTFLAGS:-}
 for remap in "${remaps[@]}"; do
   flags="$flags --remap-path-prefix=$remap"
 done
+# Bundled C sources (SQLite, tree-sitter grammars) embed __FILE__ in
+# assertions; GCC and Clang remap those with -ffile-prefix-map. MSVC builds
+# rely on the rustc remaps above.
+cflags=${CFLAGS:-}
+if [ "$platform" != windows ]; then
+  for remap in "${remaps[@]}"; do
+    cflags="$cflags -ffile-prefix-map=$remap"
+  done
+fi
 
 echo "Building $host release at $short (format v$format)"
-RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_STRIP=symbols \
+RUSTFLAGS="$flags" CFLAGS="$cflags" CXXFLAGS="$cflags" CARGO_PROFILE_RELEASE_STRIP=symbols \
   cargo build --release --locked -p workbench-desktop
 
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked |
@@ -69,6 +78,12 @@ import sys
 data = open(sys.argv[1], "rb").read()
 leaks = [p for p in sys.argv[2:] if p and p.encode() in data]
 if leaks:
+    import re
+    for leak in leaks:
+        hits = sorted({m.group(0).decode(errors="replace")
+                       for m in re.finditer(re.escape(leak.encode()) + rb"[\x21-\x7e]{0,120}", data)})
+        for hit in hits[:10]:
+            print(f"  leak: {hit}", file=sys.stderr)
     sys.exit(f"binary still names build paths: {leaks}")
 print("binary names no build-machine source or Cargo home path")
 PY

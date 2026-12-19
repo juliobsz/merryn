@@ -211,6 +211,13 @@ macro_rules! define_id {
             pub(crate) const fn from_raw(raw: i64) -> Self {
                 Self(raw)
             }
+
+            /// Rebuilds an ID from [`as_i64`](Self::as_i64), for example the
+            /// `exchange_id` an outbound send returns. An unknown ID only
+            /// reads as not found.
+            pub const fn from_i64(raw: i64) -> Self {
+                Self(raw)
+            }
         }
 
         impl fmt::Display for $name {
@@ -455,7 +462,7 @@ pub enum TerminalOutcome {
 }
 
 impl TerminalOutcome {
-    const fn message_state(self) -> MessageState {
+    pub(crate) const fn message_state(self) -> MessageState {
         match self {
             Self::Complete => MessageState::Complete,
             Self::Interrupted => MessageState::Interrupted,
@@ -473,7 +480,7 @@ impl TerminalOutcome {
         }
     }
 
-    const fn exchange_state(self) -> ExchangeState {
+    pub(crate) const fn exchange_state(self) -> ExchangeState {
         match self {
             Self::Complete => ExchangeState::Complete,
             Self::Interrupted => ExchangeState::Interrupted,
@@ -791,6 +798,12 @@ pub struct ExchangeSummary {
     pub error_category: Option<ErrorCategory>,
     pub terminal_reason: Option<String>,
     pub has_response: bool,
+    /// Tool that produced the exchange (`proxy`, `replay`, `fuzzer`, ...).
+    pub source: String,
+    /// `http` or `https` for proxied and sent requests; `None` for an opaque
+    /// `CONNECT` tunnel. An inspected `CONNECT` row carries the scheme of the
+    /// traffic served inside it.
+    pub scheme: Option<String>,
 }
 
 /// Metadata of a stored body, read independently of its chunk bytes.
@@ -829,6 +842,12 @@ pub struct MessageRevision {
     pub error_category: Option<ErrorCategory>,
     pub terminal_reason: Option<String>,
     pub recorded_at_ms: i64,
+    /// Request method of a derived (edited) request revision.
+    pub method: Option<String>,
+    /// Request target of a derived (edited) request revision.
+    pub target: Option<String>,
+    /// What produced a derived revision (hook or tool name).
+    pub applied_by: Option<String>,
 }
 
 /// Full exchange metadata and original request/response revisions, read without
@@ -906,8 +925,8 @@ pub struct ReadStats {
 /// Interior-mutable counters behind [`ReadStats`], owned by one connection.
 #[derive(Debug, Default)]
 pub(crate) struct ReadCounters {
-    summary_queries: Cell<u64>,
-    summary_rows: Cell<u64>,
+    pub(crate) summary_queries: Cell<u64>,
+    pub(crate) summary_rows: Cell<u64>,
     detail_reads: Cell<u64>,
     body_range_reads: Cell<u64>,
     body_chunk_rows: Cell<u64>,
@@ -927,24 +946,24 @@ impl ReadCounters {
     }
 }
 
-fn bump(cell: &Cell<u64>, by: u64) {
+pub(crate) fn bump(cell: &Cell<u64>, by: u64) {
     cell.set(cell.get().saturating_add(by));
 }
 
 // --- internal helpers --------------------------------------------------------
 
-fn to_sql_i64(value: u64, reason: &'static str) -> Result<i64, ProjectError> {
+pub(crate) fn to_sql_i64(value: u64, reason: &'static str) -> Result<i64, ProjectError> {
     i64::try_from(value).map_err(|_| ProjectError::InvalidArgument { reason })
 }
 
-fn from_sql_u64(value: i64, field: &str, path: &Path) -> Result<u64, ProjectError> {
+pub(crate) fn from_sql_u64(value: i64, field: &str, path: &Path) -> Result<u64, ProjectError> {
     u64::try_from(value).map_err(|_| ProjectError::Integrity {
         path: path.to_path_buf(),
         reason: format!("negative value in {field}: {value}"),
     })
 }
 
-fn validate_chunk_limit(limit: Option<usize>) -> Result<usize, ProjectError> {
+pub(crate) fn validate_chunk_limit(limit: Option<usize>) -> Result<usize, ProjectError> {
     let limit = limit.unwrap_or(DEFAULT_BODY_CHUNK_SIZE);
     if limit == 0 || limit > MAX_BODY_CHUNK_SIZE {
         return Err(ProjectError::InvalidArgument {
@@ -954,7 +973,7 @@ fn validate_chunk_limit(limit: Option<usize>) -> Result<usize, ProjectError> {
     Ok(limit)
 }
 
-fn insert_body(
+pub(crate) fn insert_body(
     tx: &rusqlite::Transaction<'_>,
     body: &NewBody,
     path: &Path,
@@ -973,7 +992,7 @@ fn insert_body(
     Ok(BodyId::from_raw(tx.last_insert_rowid()))
 }
 
-fn insert_headers(
+pub(crate) fn insert_headers(
     tx: &rusqlite::Transaction<'_>,
     revision_id: RevisionId,
     headers: &[HeaderField],
@@ -998,19 +1017,19 @@ fn insert_headers(
 }
 
 /// Scoped read savepoint giving multi-query WAL snapshot isolation on `&Connection`.
-struct ReadSnapshot<'a> {
+pub(crate) struct ReadSnapshot<'a> {
     conn: &'a Connection,
     active: bool,
 }
 
 impl<'a> ReadSnapshot<'a> {
-    fn begin(conn: &'a Connection, path: &Path) -> Result<Self, ProjectError> {
+    pub(crate) fn begin(conn: &'a Connection, path: &Path) -> Result<Self, ProjectError> {
         conn.execute_batch("SAVEPOINT wb_read;")
             .map_err(|err| ProjectError::sqlite(path, err))?;
         Ok(Self { conn, active: true })
     }
 
-    fn finish(mut self, path: &Path) -> Result<(), ProjectError> {
+    pub(crate) fn finish(mut self, path: &Path) -> Result<(), ProjectError> {
         self.active = false;
         self.conn
             .execute_batch("RELEASE SAVEPOINT wb_read;")
@@ -1159,6 +1178,119 @@ pub(crate) fn finalize_active_records(
     })
 }
 
+/// Like [`finalize_active_records`], restricted to the given exchanges (with
+/// their messages and bodies) and connections, so one listener stopping never
+/// sweeps records another listener or an outbound send still owns.
+pub(crate) fn finalize_records(
+    conn: &mut Connection,
+    path: &Path,
+    exchanges: &[ExchangeId],
+    connections: &[ConnectionId],
+    finish: &ActiveRecordsFinish,
+) -> Result<RecoveryReport, ProjectError> {
+    if finish.outcome == TerminalOutcome::Complete {
+        return Err(ProjectError::InvalidArgument {
+            reason: "active records cannot be swept as complete",
+        });
+    }
+    if exchanges.is_empty() && connections.is_empty() {
+        return Ok(RecoveryReport::default());
+    }
+    let sql = |err| ProjectError::sqlite(path, err);
+    let category = finish.error_category.as_str();
+    let reason = finish.reason.as_str();
+    let connection_state = match finish.outcome {
+        TerminalOutcome::Failed => ConnectionState::Failed,
+        _ => ConnectionState::Interrupted,
+    };
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql)?;
+    let mut report = RecoveryReport::default();
+    {
+        let mut bodies = tx
+            .prepare(
+                "UPDATE bodies
+                 SET completeness = ?1,
+                     terminal_reason = COALESCE(terminal_reason, ?2)
+                 WHERE completeness = 'in_progress'
+                   AND id IN (
+                       SELECT body_id FROM message_revisions
+                       WHERE exchange_id = ?3 AND body_id IS NOT NULL
+                   )",
+            )
+            .map_err(sql)?;
+        let mut revisions = tx
+            .prepare(
+                "UPDATE message_revisions
+                 SET state = ?1,
+                     error_category = COALESCE(error_category, ?2),
+                     terminal_reason = COALESCE(terminal_reason, ?3)
+                 WHERE exchange_id = ?4 AND state IN ('headers_received', 'streaming')",
+            )
+            .map_err(sql)?;
+        let mut rows = tx
+            .prepare(
+                "UPDATE exchanges
+                 SET state = ?1,
+                     error_category = COALESCE(error_category, ?2),
+                     terminal_reason = COALESCE(terminal_reason, ?3),
+                     ended_at_ms = COALESCE(ended_at_ms, ?4),
+                     duration_ms = COALESCE(duration_ms, CASE
+                         WHEN ?4 IS NULL THEN NULL
+                         ELSE MAX(0, ?4 - started_at_ms)
+                     END)
+                 WHERE id = ?5 AND state = 'active'",
+            )
+            .map_err(sql)?;
+        for id in exchanges {
+            report.bodies_interrupted += bodies
+                .execute(params![
+                    finish.outcome.body_completeness().as_str(),
+                    reason,
+                    id.as_i64()
+                ])
+                .map_err(sql)?;
+            report.revisions_interrupted += revisions
+                .execute(params![
+                    finish.outcome.message_state().as_str(),
+                    category,
+                    reason,
+                    id.as_i64()
+                ])
+                .map_err(sql)?;
+            report.exchanges_interrupted += rows
+                .execute(params![
+                    finish.outcome.exchange_state().as_str(),
+                    category,
+                    reason,
+                    finish.ended_at_ms,
+                    id.as_i64()
+                ])
+                .map_err(sql)?;
+        }
+        let mut conns = tx
+            .prepare(
+                "UPDATE connections
+                 SET state = ?1,
+                     ended_at_ms = COALESCE(ended_at_ms, ?2)
+                 WHERE id = ?3 AND state = 'active'",
+            )
+            .map_err(sql)?;
+        for id in connections {
+            report.connections_interrupted += conns
+                .execute(params![
+                    connection_state.as_str(),
+                    finish.ended_at_ms,
+                    id.as_i64()
+                ])
+                .map_err(sql)?;
+        }
+    }
+    tx.commit().map_err(sql)?;
+    Ok(report)
+}
+
 // --- write operations --------------------------------------------------------
 
 pub(crate) fn begin_connection(
@@ -1234,7 +1366,11 @@ pub(crate) fn begin_exchange(
     conn: &mut Connection,
     path: &Path,
     req: &NewRequest,
+    origin: Option<&super::ExchangeOrigin>,
 ) -> Result<StartedExchange, ProjectError> {
+    if let Some(origin) = origin {
+        origin.validate()?;
+    }
     if req.method.is_empty() {
         return Err(ProjectError::InvalidArgument {
             reason: "request method must not be empty",
@@ -1287,12 +1423,16 @@ pub(crate) fn begin_exchange(
         .map_err(sql)?;
 
     tx.execute(
-        "INSERT INTO exchanges (
-             seq, connection_id, stream_id, method, authority, path,
-             status_code, started_at_ms, ended_at_ms, duration_ms,
-             state, error_category, terminal_reason
-         )
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL, NULL, 'active', NULL, NULL)",
+        &format!(
+            "INSERT INTO exchanges (
+                 seq, connection_id, stream_id, method, authority, path,
+                 status_code, started_at_ms, ended_at_ms, duration_ms,
+                 state, error_category, terminal_reason,
+                 source, source_ref, origin_exchange_id, scheme
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL, NULL, 'active', NULL, NULL,
+                     ?8, ?9, ?10, COALESCE(?11, {DERIVED_SCHEME}))"
+        ),
         params![
             seq,
             req.connection_id.map(ConnectionId::as_i64),
@@ -1301,6 +1441,10 @@ pub(crate) fn begin_exchange(
             &req.authority,
             &req.path,
             req.started_at_ms,
+            origin.map_or("proxy", |o| o.source.as_str()),
+            origin.and_then(|o| o.source_ref.as_deref()),
+            origin.and_then(|o| o.origin_exchange_id.map(ExchangeId::as_i64)),
+            origin.and_then(|o| o.scheme.as_deref()),
         ],
     )
     .map_err(sql)?;
@@ -1340,6 +1484,17 @@ pub(crate) fn begin_exchange(
         request_body_id,
     })
 }
+
+/// Scheme derived from the new exchange's method (`?4`) and connection (`?2`)
+/// when the caller does not give one: an opaque `CONNECT` has none, traffic on
+/// a TLS connection is `https`, anything else `http`.
+pub(crate) const DERIVED_SCHEME: &str = "CASE
+    WHEN ?4 = 'CONNECT' THEN NULL
+    WHEN EXISTS (
+        SELECT 1 FROM connections c
+        WHERE c.id = ?2 AND c.negotiated_protocol LIKE '%tls%'
+    ) THEN 'https'
+    ELSE 'http' END";
 
 pub(crate) fn begin_response(
     conn: &mut Connection,
@@ -1790,7 +1945,7 @@ pub(crate) fn read_connection(
     })
 }
 
-fn parse_exchange_summary_row(
+pub(crate) fn parse_exchange_summary_row(
     row: &rusqlite::Row<'_>,
     path: &Path,
 ) -> Result<ExchangeSummary, ProjectError> {
@@ -1810,6 +1965,8 @@ fn parse_exchange_summary_row(
     let error_category: Option<String> = row.get(12).map_err(sql)?;
     let terminal_reason: Option<String> = row.get(13).map_err(sql)?;
     let has_response: bool = row.get(14).map_err(sql)?;
+    let source: String = row.get(15).map_err(sql)?;
+    let scheme: Option<String> = row.get(16).map_err(sql)?;
 
     let stream_id = stream_id
         .map(|s| from_sql_u64(s, "exchanges.stream_id", path))
@@ -1846,6 +2003,8 @@ fn parse_exchange_summary_row(
         error_category,
         terminal_reason,
         has_response,
+        source,
+        scheme,
     })
 }
 
@@ -1873,21 +2032,25 @@ pub(crate) fn list_exchanges_query(order: ListOrder, with_cursor: bool) -> Strin
     history_query(order, with_cursor, &HistoryFilter::default(), false)
 }
 
-pub(crate) fn history_query(
-    order: ListOrder,
-    with_cursor: bool,
-    filter: &HistoryFilter,
-    bounded_status: bool,
-) -> String {
-    const COLUMNS: &str = "SELECT
+/// Columns read by [`parse_exchange_summary_row`], over `exchanges e`.
+pub(crate) const SUMMARY_COLUMNS: &str = "SELECT
              e.id, e.seq, e.connection_id, e.stream_id, e.method, e.authority, e.path,
              e.status_code, e.started_at_ms, e.ended_at_ms, e.duration_ms,
              e.state, e.error_category, e.terminal_reason,
              EXISTS (
                  SELECT 1 FROM message_revisions r
                  WHERE r.exchange_id = e.id AND r.direction = 'response' AND r.source_revision_id IS NULL
-             ) AS has_response
+             ) AS has_response,
+             e.source, e.scheme
          FROM exchanges e";
+
+pub(crate) fn history_query(
+    order: ListOrder,
+    with_cursor: bool,
+    filter: &HistoryFilter,
+    bounded_status: bool,
+) -> String {
+    const COLUMNS: &str = SUMMARY_COLUMNS;
     let (direction, comparison) = match order {
         ListOrder::Ascending => ("ASC", ">"),
         ListOrder::Descending => ("DESC", "<"),
@@ -2059,7 +2222,8 @@ pub(crate) fn read_exchange_summaries(
                  EXISTS (
                      SELECT 1 FROM message_revisions r
                      WHERE r.exchange_id = e.id AND r.direction = 'response' AND r.source_revision_id IS NULL
-                 ) AS has_response
+                 ) AS has_response,
+                 e.source, e.scheme
              FROM exchanges e
              WHERE e.id = ?1",
         )
@@ -2083,7 +2247,7 @@ pub(crate) fn read_exchange_summaries(
     Ok(summaries)
 }
 
-fn read_body_meta_inner(
+pub(crate) fn read_body_meta_inner(
     conn: &Connection,
     path: &Path,
     body_id: BodyId,
@@ -2181,7 +2345,7 @@ pub(crate) fn list_body_chunks(
     Ok(chunks)
 }
 
-fn read_headers_inner(
+pub(crate) fn read_headers_inner(
     conn: &Connection,
     path: &Path,
     revision_id: RevisionId,
@@ -2205,82 +2369,67 @@ fn read_headers_inner(
     Ok(headers)
 }
 
-fn read_original_revision_inner(
+/// Raw `message_revisions` columns, before headers and body metadata are read.
+struct RevisionRow {
+    id: i64,
+    exchange_id: i64,
+    direction: String,
+    source_revision_id: Option<i64>,
+    protocol_version: String,
+    status_code: Option<i64>,
+    reason_phrase: Option<String>,
+    fidelity: String,
+    body_id: Option<i64>,
+    state: String,
+    error_category: Option<String>,
+    terminal_reason: Option<String>,
+    recorded_at_ms: i64,
+    method: Option<String>,
+    target: Option<String>,
+    applied_by: Option<String>,
+}
+
+const REVISION_COLUMNS: &str = "SELECT
+         id, exchange_id, direction, source_revision_id, protocol_version,
+         status_code, reason_phrase, fidelity, body_id,
+         state, error_category, terminal_reason, recorded_at_ms,
+         method, target, applied_by
+     FROM message_revisions";
+
+fn revision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RevisionRow> {
+    Ok(RevisionRow {
+        id: row.get(0)?,
+        exchange_id: row.get(1)?,
+        direction: row.get(2)?,
+        source_revision_id: row.get(3)?,
+        protocol_version: row.get(4)?,
+        status_code: row.get(5)?,
+        reason_phrase: row.get(6)?,
+        fidelity: row.get(7)?,
+        body_id: row.get(8)?,
+        state: row.get(9)?,
+        error_category: row.get(10)?,
+        terminal_reason: row.get(11)?,
+        recorded_at_ms: row.get(12)?,
+        method: row.get(13)?,
+        target: row.get(14)?,
+        applied_by: row.get(15)?,
+    })
+}
+
+fn build_revision(
     conn: &Connection,
     path: &Path,
-    exchange_id: ExchangeId,
-    direction: MessageDirection,
-) -> Result<Option<MessageRevision>, ProjectError> {
-    let sql = |err| ProjectError::sqlite(path, err);
-    type RevisionRow = (
-        i64,
-        i64,
-        String,
-        Option<i64>,
-        String,
-        Option<i64>,
-        Option<String>,
-        String,
-        Option<i64>,
-        String,
-        Option<String>,
-        Option<String>,
-        i64,
-    );
-    let row: Option<RevisionRow> = conn
-        .query_row(
-            "SELECT
-                 id, exchange_id, direction, source_revision_id, protocol_version,
-                 status_code, reason_phrase, fidelity, body_id,
-                 state, error_category, terminal_reason, recorded_at_ms
-             FROM message_revisions
-             WHERE exchange_id = ?1 AND direction = ?2 AND source_revision_id IS NULL",
-            params![exchange_id.as_i64(), direction.as_str()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                    row.get(12)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(sql)?;
-    let Some((
-        id,
-        ex_id,
-        dir,
-        source_rev,
-        protocol_version,
-        status_code,
-        reason_phrase,
-        fidelity,
-        body_id,
-        state,
-        error_category,
-        terminal_reason,
-        recorded_at_ms,
-    )) = row
-    else {
-        return Ok(None);
-    };
-
-    let revision_id = RevisionId::from_raw(id);
+    raw: RevisionRow,
+) -> Result<MessageRevision, ProjectError> {
+    let revision_id = RevisionId::from_raw(raw.id);
     let headers = read_headers_inner(conn, path, revision_id)?;
-    let body = body_id
+    let body = raw
+        .body_id
         .map(|bid| read_body_meta_inner(conn, path, BodyId::from_raw(bid)))
         .transpose()?;
-    let status_code = status_code
+    let status_code = raw
+        .status_code
         .map(|s| {
             u16::try_from(s).map_err(|_| ProjectError::Integrity {
                 path: path.to_path_buf(),
@@ -2288,27 +2437,80 @@ fn read_original_revision_inner(
             })
         })
         .transpose()?;
-    let error_category = error_category
+    let error_category = raw
+        .error_category
         .as_deref()
-        .map(|raw| ErrorCategory::parse(raw, path))
+        .map(|value| ErrorCategory::parse(value, path))
         .transpose()?;
-
-    Ok(Some(MessageRevision {
+    Ok(MessageRevision {
         id: revision_id,
-        exchange_id: ExchangeId::from_raw(ex_id),
-        direction: MessageDirection::parse(&dir, path)?,
-        source_revision_id: source_rev.map(RevisionId::from_raw),
-        protocol_version,
+        exchange_id: ExchangeId::from_raw(raw.exchange_id),
+        direction: MessageDirection::parse(&raw.direction, path)?,
+        source_revision_id: raw.source_revision_id.map(RevisionId::from_raw),
+        protocol_version: raw.protocol_version,
         status_code,
-        reason_phrase,
-        fidelity: HeaderFidelity::parse(&fidelity, path)?,
+        reason_phrase: raw.reason_phrase,
+        fidelity: HeaderFidelity::parse(&raw.fidelity, path)?,
         headers,
         body,
-        state: MessageState::parse(&state, path)?,
+        state: MessageState::parse(&raw.state, path)?,
         error_category,
-        terminal_reason,
-        recorded_at_ms,
-    }))
+        terminal_reason: raw.terminal_reason,
+        recorded_at_ms: raw.recorded_at_ms,
+        method: raw.method,
+        target: raw.target,
+        applied_by: raw.applied_by,
+    })
+}
+
+fn read_original_revision_inner(
+    conn: &Connection,
+    path: &Path,
+    exchange_id: ExchangeId,
+    direction: MessageDirection,
+) -> Result<Option<MessageRevision>, ProjectError> {
+    let row = conn
+        .query_row(
+            &format!(
+                "{REVISION_COLUMNS}
+                 WHERE exchange_id = ?1 AND direction = ?2 AND source_revision_id IS NULL"
+            ),
+            params![exchange_id.as_i64(), direction.as_str()],
+            revision_row,
+        )
+        .optional()
+        .map_err(|err| ProjectError::sqlite(path, err))?;
+    row.map(|raw| build_revision(conn, path, raw)).transpose()
+}
+
+/// Every revision of an exchange, original and derived, requests first, each
+/// direction in recording order.
+pub(crate) fn list_revisions(
+    conn: &Connection,
+    path: &Path,
+    exchange_id: ExchangeId,
+) -> Result<Vec<MessageRevision>, ProjectError> {
+    let sql = |err| ProjectError::sqlite(path, err);
+    let snapshot = ReadSnapshot::begin(conn, path)?;
+    let raws = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "{REVISION_COLUMNS}
+                 WHERE exchange_id = ?1
+                 ORDER BY CASE direction WHEN 'request' THEN 0 ELSE 1 END, id"
+            ))
+            .map_err(sql)?;
+        stmt.query_map([exchange_id.as_i64()], revision_row)
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql)?
+    };
+    let revisions = raws
+        .into_iter()
+        .map(|raw| build_revision(conn, path, raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    snapshot.finish(path)?;
+    Ok(revisions)
 }
 
 pub(crate) fn read_exchange(
@@ -2331,7 +2533,8 @@ pub(crate) fn read_exchange(
                      EXISTS (
                          SELECT 1 FROM message_revisions r
                          WHERE r.exchange_id = e.id AND r.direction = 'response' AND r.source_revision_id IS NULL
-                     ) AS has_response
+                     ) AS has_response,
+                     e.source, e.scheme
                  FROM exchanges e
                  WHERE e.id = ?1",
             )
