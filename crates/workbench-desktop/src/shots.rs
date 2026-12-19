@@ -171,6 +171,81 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             });
             h.settle_until(|s| !s.core.trust_busy());
         }
+        PageId::Scanner => {
+            use crate::pages::scanner::ScannerPage;
+            let results = h.cx.update(AppState::results);
+            for empty in [PageId::Findings, PageId::Reports, PageId::Scanner] {
+                h.show(empty);
+                h.capture(&format!("{}-empty", empty.slug()));
+            }
+            let scanner = h.cx.update(|cx| {
+                h.shell
+                    .read(cx)
+                    .page_view(page)
+                    .unwrap()
+                    .clone()
+                    .downcast::<ScannerPage>()
+                    .unwrap()
+            });
+            h.cx.update_window(h.window, |_, window, cx| {
+                scanner.update(cx, |page, cx| {
+                    let text = page
+                        .editor
+                        .read(cx)
+                        .value()
+                        .replace("header-absent", "header-missing");
+                    page.editor
+                        .update(cx, |editor, cx| editor.set_value(text, window, cx));
+                });
+            })
+            .unwrap();
+            h.settle();
+            h.cx.update(|cx| scanner.update(cx, |page, cx| page.submit(cx)));
+            h.capture("scanner-rule-error");
+            h.cx.update_window(h.window, |_, window, cx| {
+                scanner.update(cx, |page, cx| page.edit(None, window, cx));
+            })
+            .unwrap();
+            h.cx.update(|cx| {
+                scanner.update(cx, |page, cx| page.submit(cx));
+                results.update(cx, |s, cx| s.scan(false, cx));
+            });
+            h.settle();
+            h.cx.update(|cx| assert!(!results.read(cx).data.store.is_empty()));
+        }
+        PageId::Findings => {
+            let results = h.cx.update(AppState::results);
+            h.show(page);
+            h.capture("findings-list");
+            h.cx.update(|cx| {
+                results.update(cx, |s, cx| {
+                    let finding = s
+                        .data
+                        .rows()
+                        .into_iter()
+                        .find(|f| f.host == "shop.example.test" && f.cwe.is_some())
+                        .unwrap();
+                    s.select(Some(finding.id), cx);
+                })
+            });
+            h.settle();
+            h.capture("findings-detail");
+            h.cx.update(|cx| {
+                results.update(cx, |s, cx| {
+                    let finding = s
+                        .data
+                        .rows()
+                        .into_iter()
+                        .find(|f| f.host == "shop.example.test" && f.rule_id == "project.cache")
+                        .unwrap();
+                    let (id, evidence) = (finding.id, finding.evidence[0].clone());
+                    s.select(Some(id), cx);
+                    s.open_evidence(evidence, cx);
+                })
+            });
+            h.capture("findings-evidence");
+            h.cx.update(|cx| results.update(cx, |s, cx| s.select(None, cx)));
+        }
         PageId::Replay => {
             let id =
                 h.cx.update(|cx| h.state.read(cx).history_row(1).map(|r| r.id));
@@ -222,7 +297,14 @@ fn run(theme: ThemePreference) {
     .unwrap();
     h.state(|s, cx| s.close_project(cx));
     h.settle_until(|s| !s.project_open() && !s.project_busy());
-    for page in [PageId::Dashboard, PageId::History, PageId::Proxy] {
+    for page in [
+        PageId::Dashboard,
+        PageId::History,
+        PageId::Proxy,
+        PageId::Scanner,
+        PageId::Findings,
+        PageId::Reports,
+    ] {
         h.show(page);
         saved.push(h.capture(&format!("{}-no-project", page.slug())));
     }
