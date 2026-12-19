@@ -135,11 +135,20 @@ impl Render for DashboardPage {
                     .to_string(),
             ),
         };
-        let listening = snapshot.listener.is_listening();
-        let proxy_value = match &snapshot.listener {
-            ListenerState::Listening { bind_addr, .. } => bind_addr.to_string(),
-            ListenerState::Stopped => "Stopped".to_string(),
-            other => other.label(),
+        let listeners = state.engine_listeners();
+        let listening = !listeners.is_empty() || snapshot.listener.is_listening();
+        let proxy_value = if !listeners.is_empty() {
+            listeners
+                .iter()
+                .map(|listener| listener.bind_addr.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            match &snapshot.listener {
+                ListenerState::Listening { bind_addr, .. } => bind_addr.to_string(),
+                ListenerState::Stopped => "Stopped".to_string(),
+                other => other.label(),
+            }
         };
         let ca_ready = matches!(snapshot.trust, TrustStatus::Ready { .. });
 

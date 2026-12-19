@@ -5,6 +5,7 @@
 //! page chosen in the sidebar or palette, building each page the first time
 //! it is shown and keeping it afterwards.
 
+pub mod keymap;
 pub mod palette;
 mod sidebar;
 mod status_bar;
@@ -51,23 +52,11 @@ macro_rules! secondary {
     };
 }
 
-/// Window-wide shortcuts. `secondary` is Cmd on macOS and Ctrl elsewhere.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(crate::secondary!("k"), OpenPalette, None),
-        KeyBinding::new(crate::secondary!("shift-p"), OpenPalette, None),
-        KeyBinding::new(crate::secondary!("b"), ToggleSidebar, None),
-        KeyBinding::new(crate::secondary!("n"), NewProject, None),
-        KeyBinding::new(crate::secondary!("o"), OpenProject, None),
-        KeyBinding::new(crate::secondary!("shift-w"), CloseProject, None),
-        KeyBinding::new(crate::secondary!("shift-b"), BackUpProject, None),
-        KeyBinding::new(crate::secondary!("shift-r"), RestoreBackup, None),
-        KeyBinding::new(crate::secondary!("shift-c"), ToggleCapture, None),
-        KeyBinding::new(crate::secondary!("1"), GoToDashboard, None),
-        KeyBinding::new(crate::secondary!("2"), GoToHistory, None),
-        KeyBinding::new(crate::secondary!("3"), GoToProxy, None),
-    ]);
+/// Window-wide shortcuts: the palette commands' defaults with the saved
+/// overrides (see [`keymap`]). `secondary` is Cmd on macOS and Ctrl elsewhere.
+pub fn bind_keys(overrides: &std::collections::BTreeMap<String, Vec<String>>, cx: &mut App) {
     crate::pages::history::bind_keys(cx);
+    keymap::apply(overrides, cx);
 }
 
 /// The window's root view.
@@ -97,6 +86,9 @@ impl Shell {
                     window.push_notification(note, cx);
                 }
                 AppEvent::Navigate(page) => this.show(*page, window, cx),
+            }),
+            cx.observe_window_appearance(window, |_, window, cx| {
+                theme::appearance_changed(window, cx);
             }),
         ];
         let weak = state.downgrade();
@@ -194,6 +186,9 @@ impl Render for Shell {
             .bg(bg)
             .text_color(fg)
             .font_family(font)
+            .on_action(cx.listener(|_, action: &keymap::RunCommand, window, cx| {
+                keymap::run(&action.0, window, cx);
+            }))
             .on_action(cx.listener(|_, _: &OpenPalette, window, cx| {
                 palette::open(window, cx);
             }))

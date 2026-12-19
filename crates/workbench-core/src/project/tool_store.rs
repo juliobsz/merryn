@@ -10,6 +10,8 @@
 //! annotations and scope edits, so tools can save state while the engine's
 //! writer thread holds the main connection. SQLite serializes the writes.
 
+mod profile;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

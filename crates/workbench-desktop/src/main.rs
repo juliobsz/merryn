@@ -234,8 +234,8 @@ fn usage() -> &'static str {
 /// Initializes components, theme and key bindings for a window of the shell.
 pub(crate) fn init_app(settings: &Settings, cx: &mut App) {
     gpui_kit::init(cx);
-    shell::theme::apply(settings.data.theme, None, cx);
-    shell::bind_keys(cx);
+    shell::theme::apply_settings(&settings.data, None, cx);
+    shell::bind_keys(&settings.data.shortcuts, cx);
 }
 
 fn main() {

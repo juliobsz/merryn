@@ -29,6 +29,7 @@ pub struct WebSocketsPage {
     data: WsData,
     filter: Entity<InputState>,
     _task: Option<Task<()>>,
+    _event_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 impl WebSocketsPage {
@@ -42,6 +43,7 @@ impl WebSocketsPage {
             data: Default::default(),
             filter: filter.clone(),
             _task: None,
+            _event_task: None,
             _subscriptions: vec![
                 cx.observe(&state, |_, _, cx| cx.notify()),
                 cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
@@ -53,7 +55,7 @@ impl WebSocketsPage {
             ],
         };
         page.reload(cx);
-        page._task = Some(cx.spawn(async move |this, cx| {
+        page._event_task = Some(cx.spawn(async move |this, cx| {
             let Some(engine) = this
                 .update(cx, |p, cx| p.state.update(cx, |s, _| s.engine()))
                 .ok()
@@ -123,6 +125,28 @@ impl WebSocketsPage {
                 cx.notify();
             });
         }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_count(&self) -> usize {
+        self.data.connections.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn message_texts(&self) -> Vec<String> {
+        self.data
+            .messages
+            .iter()
+            .map(|m| String::from_utf8_lossy(&m.message.payload).into_owned())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_authority(&self, index: usize) -> Option<String> {
+        self.data
+            .connections
+            .get(index)
+            .map(|c| c.context.authority.clone())
     }
     fn row(&self, c: &WsConnection, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.data.selected == Some(c.context.exchange_id);

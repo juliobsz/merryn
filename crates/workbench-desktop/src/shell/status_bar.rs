@@ -11,7 +11,23 @@ use super::Shell;
 pub(super) fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
     let state = shell.state.read(cx);
     let snapshot = state.snapshot();
-    let status = state.status().clone();
+    let status = if state.running_listener_count() > 0 {
+        let listeners = state.engine_listeners();
+        let binds = listeners
+            .iter()
+            .map(|listener| listener.bind_addr.to_string())
+            .collect::<Vec<_>>();
+        format!(
+            "Proxy active · {} · HTTP/1.1 + HTTP/2",
+            if binds.is_empty() {
+                "listener starting".to_string()
+            } else {
+                binds.join(", ")
+            }
+        )
+    } else {
+        state.status().to_string()
+    };
     let theme = cx.theme();
     let muted_fg = theme.muted_foreground;
     let (trust_label, trust_color) = match &snapshot.trust {

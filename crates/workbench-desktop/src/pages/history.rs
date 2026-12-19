@@ -33,11 +33,7 @@ use crate::widgets::{
 actions!(history, [ToggleMark, FocusFilter, OpenExport]);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("space", ToggleMark, Some("HistoryTable")),
-        KeyBinding::new(crate::secondary!("l"), FocusFilter, None),
-        KeyBinding::new(crate::secondary!("shift-e"), OpenExport, None),
-    ]);
+    cx.bind_keys([KeyBinding::new("space", ToggleMark, Some("HistoryTable"))]);
 }
 
 pub fn build(_: PageId, window: &mut Window, cx: &mut App) -> AnyView {
