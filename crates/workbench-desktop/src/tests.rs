@@ -24,6 +24,7 @@ use crate::state::send_to::ExchangeAction;
 use crate::state::{AppState, StartupProject};
 use crate::test_support::Fixture;
 
+mod proxy_automation;
 pub(crate) mod replay;
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -320,7 +321,7 @@ async fn capture_through_a_local_origin_adds_a_live_row(cx: &mut TestAppContext)
         .await;
     show(&ui, cx, PageId::Proxy);
     ui.state.update(cx, |s, cx| {
-        s.listener_addr_input = "127.0.0.1:0".into();
+        s.set_first_listener_bind("127.0.0.1:0");
         s.toggle_capture(cx);
     });
     let state = ui.state.clone();

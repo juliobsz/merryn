@@ -18,21 +18,28 @@
 //!   filters and live refresh (the browse session of the open project);
 //! - `message`: whole request/response bodies for the message editors;
 //! - `extras`: per-row length, MIME type and annotation markers for tables;
-//! - `capture`: listener start/stop, capture events, HTTPS inspection form;
+//! - `capture`: listeners on the engine, capture events, live refresh;
+//! - `inspect`: the local origin override form;
+//! - `proxy_settings`: the proxy settings form (listeners, TLS, upstream,
+//!   DNS, client certificates);
 //! - `trust`: the project CA;
 //! - `annotate`: notes and colors;
 //! - `export`: export marks, preview and write;
 //! - `scope`: scope rules;
 //! - `filters`: saved history filters;
 //! - `backup`: backup and restore;
-//! - `send_to`: the "Send to" bus between pages.
+//! - `send_to`: the "Send to" bus between pages;
+//! - `automation`: scripts, workflows, plugins and their proxy hook;
+//! - `files`: the wordlist file manager.
 
 pub(crate) mod annotate;
+pub(crate) mod automation;
 pub(crate) mod backup;
 pub(crate) mod capture;
 pub(crate) mod environment;
 pub(crate) mod export;
 pub(crate) mod extras;
+pub(crate) mod files;
 pub(crate) mod filters;
 pub(crate) mod history;
 pub(crate) mod inspect;
@@ -40,6 +47,7 @@ pub(crate) mod intercept;
 pub(crate) mod match_replace;
 pub(crate) mod message;
 pub(crate) mod organizer;
+pub(crate) mod proxy_settings;
 pub(crate) mod replay;
 pub(crate) mod scope;
 pub(crate) mod search;
@@ -56,8 +64,8 @@ use gpui_kit::*;
 use workbench_core::project::PROJECT_FILE_EXTENSION;
 use workbench_core::tools::query::Query;
 use workbench_core::{
-    CoreNotification, CredentialStore, DEFAULT_LISTEN_ADDR, ExchangeId, ProjectAction,
-    ProjectState, WorkbenchCore, WorkbenchSnapshot,
+    CoreNotification, CredentialStore, ExchangeId, ProjectAction, ProjectState, WorkbenchCore,
+    WorkbenchSnapshot,
 };
 
 use crate::pages::PageId;
@@ -124,7 +132,10 @@ pub struct AppState {
     capture_wake_task: Option<Task<()>>,
     live_refresh_needed: bool,
     pending_updated_ids: HashSet<ExchangeId>,
-    pub(crate) listener_addr_input: String,
+    pub(crate) listeners: capture::Listeners,
+    pub(crate) proxy: proxy_settings::ProxySettingsState,
+    pub(crate) automation: automation::AutomationState,
+    pub(crate) files: files::FilesState,
     pub(crate) inspect_form: inspect::InspectForm,
     pub(crate) inspect_error: Option<String>,
     pub(crate) inspect_selected: Option<inspect::InspectIndicator>,
@@ -210,7 +221,10 @@ impl AppState {
             capture_wake_task: None,
             live_refresh_needed: false,
             pending_updated_ids: HashSet::new(),
-            listener_addr_input: DEFAULT_LISTEN_ADDR.to_string(),
+            listeners: capture::Listeners::default(),
+            proxy: proxy_settings::ProxySettingsState::default(),
+            automation: automation::AutomationState::default(),
+            files: files::FilesState::default(),
             inspect_form: inspect::InspectForm::default(),
             inspect_error: None,
             inspect_selected: None,
@@ -570,6 +584,7 @@ impl AppState {
         self.messages.reset();
         self.extras.reset();
         self.inbox.clear();
+        self.reset_project_tools();
         let mut readers = self.browse.take().map(|b| b.readers()).unwrap_or_default();
         readers.extend(traffic_reader);
         readers.extend(search_reader);
@@ -597,6 +612,7 @@ impl AppState {
                     this.history_filter = None;
                 }
                 this.load_scope_rules();
+                this.project_tools_changed(cx);
                 if this.core.project_info().is_some() && !this.quit_requested {
                     this.load_saved_filters(cx);
                     this.load_environments();

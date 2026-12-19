@@ -261,6 +261,34 @@ fn prepare_page(h: &mut Harness, page: PageId) {
                 }
             });
             h.settle_until(|s| !s.core.trust_busy());
+            // Two listeners (one running), a pass-through host, a DNS
+            // override and an upstream proxy with an invalid port.
+            h.state(|s, cx| {
+                s.set_first_listener_bind("127.0.0.1:18080");
+                let key = s.proxy.next_key();
+                s.edit_proxy_draft(cx, |d| {
+                    d.listeners
+                        .push(crate::state::proxy_settings::ListenerDraft {
+                            key,
+                            bind: "0.0.0.0:18443".into(),
+                            allow_remote: true,
+                            invisible: true,
+                            invisible_tls_port: "443".into(),
+                            auto_start: true,
+                        });
+                    d.pass_through = vec!["*.bank.example".into(), "pinned.example.com".into()];
+                    d.dns = vec![("api.staging.example".into(), "10.0.4.20".into())];
+                    d.upstream = crate::state::proxy_settings::UpstreamChoice::Socks5;
+                    d.upstream_host = "127.0.0.1".into();
+                    d.upstream_port = "99999".into();
+                });
+                s.save_proxy_settings(cx);
+                if let Some(first) = s.proxy.draft.listeners.first().map(|r| r.key) {
+                    s.start_listener(first, cx);
+                }
+            });
+            h.settle_until(|s| s.running_listener_count() == 1 && !s.listeners_transitioning());
+            crate::pages::automation_shots::settle(&mut h.cx);
         }
         PageId::Scanner => {
             use crate::pages::scanner::ScannerPage;
@@ -337,6 +365,17 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             h.capture("findings-evidence");
             h.cx.update(|cx| results.update(cx, |s, cx| s.select(None, cx)));
         }
+        PageId::Scripts => {
+            crate::pages::automation_shots::stage_scripts(&h.state.clone(), &mut h.cx)
+        }
+        PageId::Workflows => {
+            crate::pages::automation_shots::stage_workflows(&h.state.clone(), &mut h.cx)
+        }
+        PageId::Plugins => {
+            crate::pages::automation_shots::stage_plugins(&h.state.clone(), &mut h.cx);
+            h.settle_until(|s| !s.automation.plugins.installed.is_empty());
+        }
+        PageId::Files => crate::pages::automation_shots::stage_files(&h.state.clone(), &mut h.cx),
         PageId::Replay => prepare_replay(h),
         _ => {}
     }
@@ -475,11 +514,23 @@ fn wait_real(h: &mut Harness, done: impl Fn(&AppState) -> bool) {
     }
 }
 
+/// `SHOTS_PAGES=proxy,scripts` renders only pages whose slug is listed
+/// (and skips the overlays and no-project states).
+fn wanted(page: PageId) -> bool {
+    match std::env::var("SHOTS_PAGES") {
+        Ok(list) if !list.trim().is_empty() => list.split(',').any(|s| s.trim() == page.slug()),
+        _ => true,
+    }
+}
+
 fn run(theme: ThemePreference) {
     let fixture = Fixture::decorated("shots", 240).with_sources();
     let mut h = Harness::launch(theme, &fixture.path);
     let mut saved = Vec::new();
     for page in PageId::all() {
+        if !wanted(page) {
+            continue;
+        }
         if std::env::var_os("TARGET_SHOTS").is_some()
             && !matches!(
                 page,
@@ -495,6 +546,12 @@ fn run(theme: ThemePreference) {
         prepare_page(&mut h, page);
         h.show(page);
         saved.push(h.capture(&page.slug()));
+        for (name, step) in crate::pages::automation_shots::extra_states(page) {
+            let (state, shell, window) = (h.state.clone(), h.shell.clone(), h.window);
+            step(&state, &shell, window, &mut h.cx);
+            h.settle();
+            saved.push(h.capture(&format!("{}-{name}", page.slug())));
+        }
         match page {
             PageId::Sitemap => {
                 h.page::<crate::pages::sitemap::SitemapPage>(page, |p, w, cx| {
@@ -566,6 +623,12 @@ fn run(theme: ThemePreference) {
             }
             _ => {}
         }
+    }
+    if std::env::var("SHOTS_PAGES").is_ok_and(|l| !l.trim().is_empty()) {
+        for path in saved {
+            eprintln!("saved {}", path.display());
+        }
+        return;
     }
     // Overlays: command palette and export dialog.
     h.show(PageId::History);

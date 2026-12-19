@@ -231,7 +231,7 @@ async fn live_policy_review_follows_proxy_events(cx: &mut TestAppContext) {
     ui.show::<ScannerPage>(PageId::Scanner, cx);
     ui.results.update(cx, |s, cx| s.set_live(true, cx));
     ui.app.update(cx, |app, cx| {
-        app.listener_addr_input = "127.0.0.1:0".into();
+        app.set_first_listener_bind("127.0.0.1:0");
         app.toggle_capture(cx);
     });
     let app = ui.app.clone();
