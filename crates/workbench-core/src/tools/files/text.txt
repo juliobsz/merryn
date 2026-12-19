@@ -1,0 +1,43 @@
+
+a
+A
+aa
+Aa
+a a
+a  a
+a a
+a a
+a　a
+a​b
+a‍b
+a_b
+a-b
+a–b
+a—b
+a.b
+a,b
+a:b
+a;b
+a/b
+a'b
+a"b
+«abc»
+abc…
+café
+café
+straße
+İstanbul
+ı
+Ω
+Ελλάδα
+Привет
+مرحبا
+שלום
+नमस्ते
+你好
+日本語
+한글
+ＡＢＣ１２３
+🙂
+🌎
+👨‍👩‍👧‍👦

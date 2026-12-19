@@ -1,0 +1,10 @@
+{
+  "id": "add-request-id-header",
+  "name": "Add request ID",
+  "version": "1.0.0",
+  "author": "Workbench examples",
+  "description": "Tag unmarked requests with a fingerprint of their method, URL and body.",
+  "min_app_version": "0.0.0",
+  "capabilities": ["read_traffic", "modify_traffic"],
+  "entries": ["main.rhai"]
+}

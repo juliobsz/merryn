@@ -97,7 +97,28 @@ fn evidence(path: &Path) -> Vec<String> {
         "bodies",
         "body_chunks",
     ] {
-        let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        // Columns added by later formats (v5 provenance) are not evidence.
+        let columns: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|c| {
+                !matches!(
+                    c.as_str(),
+                    "source"
+                        | "source_ref"
+                        | "origin_exchange_id"
+                        | "scheme"
+                        | "target"
+                        | "applied_by"
+                ) && !(table == "message_revisions" && c == "method")
+            })
+            .collect();
+        let mut stmt = conn
+            .prepare(&format!("SELECT {} FROM {table}", columns.join(", ")))
+            .unwrap();
         let cols = stmt.column_count();
         let mut rows: Vec<String> = stmt
             .query_map([], |row| {
@@ -238,7 +259,7 @@ fn v3_scope_rules_survive_v4_upgrade_and_reopen_with_notes_and_saved_filters() {
     let mut core = WorkbenchCore::new();
     let info = core.open_project(&original).unwrap();
     assert_eq!(info.format_version, PROJECT_FORMAT_VERSION);
-    assert_eq!(info.format_version, 4);
+    assert_eq!(info.format_version, 5);
     assert_eq!(info.id.as_str(), SCOPE_PROJECT_ID);
     let pre_upgrade = core.pre_upgrade_backup().unwrap().to_path_buf();
     assert_eq!(header_u32(&pre_upgrade, 60), 3);
@@ -357,7 +378,7 @@ fn v3_project_without_scope_table_gains_it_through_the_v4_upgrade() {
 
     let mut core = WorkbenchCore::new();
     let info = core.open_project(&original).unwrap();
-    assert_eq!(info.format_version, 4);
+    assert_eq!(info.format_version, 5);
     assert!(core.scope_rules().unwrap().is_empty());
     assert_eq!(
         core.saved_history_filters().unwrap(),

@@ -2,6 +2,6 @@
 
 Read the [project identity](CONTEXT.md) before introducing product names, package identifiers or repository bindings.
 
-Read [the implementation plan](docs/implementation-plan.md) to find the selected slice and its spec. Follow the assigned builder, reviewer or fixer role in the [MVP PR automation](docs/pr-automation.md). Only the active writer may push to the PR branch.
+The project is building out the full [feature inventory](docs/features.md). Read the [roadmap](docs/roadmap.md) to find your workstream and the files it owns, and the [agent guide](docs/agent-guide.md) for setup, shared contracts, UI rules, screenshots and pull requests. The [engine design](docs/engine-design.md) explains the proxy core.
 
-The repository is in the planning phase. Start implementation when the maintainer selects a slice. Keep each diff confined to its acceptance criteria. Preserve unrelated working-tree changes.
+Keep each diff confined to your workstream. Preserve unrelated working-tree changes.

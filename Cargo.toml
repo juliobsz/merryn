@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/workbench-core",
     "crates/workbench-desktop",
+    "crates/workbench-server",
 ]
 
 [workspace.package]
@@ -14,4 +15,4 @@ publish = false
 workbench-core = { path = "crates/workbench-core" }
 # Pin GPUI Kit and its matching gpui-pre 0.3.15 stack per ADR 0001.
 # Preserves the M0.1 trial feature set (X11 on Linux; Wayland stays unverified).
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "x11"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "x11", "component", "assets", "tree-sitter", "tree-sitter-html", "tree-sitter-javascript", "tree-sitter-css"] }

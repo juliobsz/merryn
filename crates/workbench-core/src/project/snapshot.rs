@@ -13,8 +13,8 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{
     PROJECT_FORMAT_VERSION, ProjectError, ProjectInfo, ProjectReader, SCHEMA_V1,
-    SCHEMA_V2_EXTENSIONS, SCHEMA_V3_EXTENSIONS, SCHEMA_V4_EXTENSIONS, check_format, read_info,
-    sidecar, storage, validate_schema, validation_connection,
+    SCHEMA_V2_EXTENSIONS, SCHEMA_V3_EXTENSIONS, SCHEMA_V4_EXTENSIONS, SCHEMA_V5_EXTENSIONS,
+    check_format, read_info, sidecar, storage, validate_schema, validation_connection,
 };
 
 /// Companion files a project keeps beside its database. File names are
@@ -264,6 +264,7 @@ fn verify_columns(conn: &Connection, version: u32, display: &Path) -> Result<(),
         SCHEMA_V2_EXTENSIONS,
         SCHEMA_V3_EXTENSIONS,
         SCHEMA_V4_EXTENSIONS,
+        SCHEMA_V5_EXTENSIONS,
     ];
     for ddl in DDL.iter().take(version as usize) {
         reference.execute_batch(ddl).map_err(sql)?;

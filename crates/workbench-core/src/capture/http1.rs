@@ -1,18 +1,24 @@
-//! Tokio + hyper HTTP/1.1 explicit loopback proxy listener (M2.1).
+//! Tokio + hyper HTTP/1.1 proxy listener on the shared engine.
 //!
 //! Uses standard HTTP/1.1 handling via `hyper`, preserves observed headers
 //! (duplicates and raw value bytes), streams request and response bodies in
-//! bounded chunks to the dedicated SQLite writer thread, strips hop-by-hop
+//! bounded chunks to the engine's SQLite writer thread, strips hop-by-hop
 //! fields per RFC 9110 §7.6.1, and supports clean graceful drain and port
-//! release on stop. `CONNECT` requests are handed to the opaque tunnel relay
-//! in [`super::tunnel`].
+//! release on stop. `CONNECT` requests are intercepted or passed through in
+//! [`super::tunnel`] and [`super::intercept`].
+//!
+//! Upstream sockets come from the engine's dialer (DNS overrides, upstream
+//! proxy). One upstream connection is kept per client connection and reused
+//! for the next bodiless request to the same origin. Registered
+//! [`ProxyHooks`](crate::engine::ProxyHooks) see each request before it is
+//! sent and each response before it is forwarded (see `engine::hooks`).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,19 +34,32 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
+use crate::engine::EngineCore;
+use crate::engine::hooks::{
+    HOOK_BODY_LIMIT, HookAction, HookContext, HookList, run_request_hooks, run_response_hooks,
+};
+use crate::net::{HeaderList, ParsedRequest, ParsedResponse};
 use crate::project::{
-    BodyCaptureLayer, BodyId, ConnectionId, ConnectionState, ErrorCategory, ExchangeId,
-    FinishExchange, FinishMessage, HeaderFidelity, HeaderField, NewBody, NewConnection, NewRequest,
-    NewResponse, RevisionId, StartedExchange, TerminalOutcome,
+    BodyCaptureLayer, BodyId, ConnectionId, ConnectionState, DerivedRevision, ErrorCategory,
+    ExchangeId, ExchangeOrigin, FinishExchange, FinishMessage, HeaderFidelity, HeaderField,
+    MessageDirection, NewBody, NewConnection, NewRequest, NewResponse, RevisionId, StartedExchange,
+    TerminalOutcome,
 };
 
 use super::client::{ClientConn, HalfCloseIo, PendingExchange, SharedTcp};
+use super::inspect::InspectionTarget;
+use super::listener::{TaskRegistry, await_cancelled};
+use super::upstream_tls::{UpstreamTlsConnector, UpstreamTrustCategory};
 use super::writer::CaptureWriter;
 
 pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_CHANNEL_CAPACITY: usize = 8;
+/// How long a pooled upstream connection may take to become ready again.
+const POOL_READY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an invisible listener waits for a client's first byte.
+const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Standard RFC 9110 §7.6.1 hop-by-hop header names (plus `proxy-connection`).
 const HOP_BY_HOP_HEADERS: [&str; 9] = [
@@ -57,6 +76,8 @@ const HOP_BY_HOP_HEADERS: [&str; 9] = [
 
 /// Bounded streaming HTTP body passed to hyper on client and server hops.
 pub(super) struct CaptureBody {
+    /// Frames already read (and recorded) that are yielded first.
+    prefix: VecDeque<Bytes>,
     rx: Option<mpsc::Receiver<Result<Frame<Bytes>, io::Error>>>,
     remaining_exact: Option<u64>,
     /// Set once hyper has taken every byte of a fixed-length body. Hyper drops
@@ -68,6 +89,7 @@ pub(super) struct CaptureBody {
 impl CaptureBody {
     pub(super) fn empty() -> Self {
         Self {
+            prefix: VecDeque::new(),
             rx: None,
             remaining_exact: Some(0),
             delivered: None,
@@ -78,12 +100,15 @@ impl CaptureBody {
         Self::full_bytes(Bytes::from_static(text.as_bytes()))
     }
 
-    fn full_bytes(bytes: Bytes) -> Self {
+    pub(super) fn full_bytes(bytes: Bytes) -> Self {
         let len = bytes.len() as u64;
-        let (tx, rx) = mpsc::channel(1);
-        let _ = tx.try_send(Ok(Frame::data(bytes)));
+        let mut prefix = VecDeque::new();
+        if !bytes.is_empty() {
+            prefix.push_back(bytes);
+        }
         Self {
-            rx: Some(rx),
+            prefix,
+            rx: None,
             remaining_exact: Some(len),
             delivered: None,
         }
@@ -93,17 +118,28 @@ impl CaptureBody {
         rx: mpsc::Receiver<Result<Frame<Bytes>, io::Error>>,
         exact_len: Option<u64>,
     ) -> Self {
+        Self::prefixed(Vec::new(), rx, exact_len)
+    }
+
+    /// Yields `prefix` and then the frames of `rx`; `exact_len` covers both.
+    fn prefixed(
+        prefix: Vec<Bytes>,
+        rx: mpsc::Receiver<Result<Frame<Bytes>, io::Error>>,
+        exact_len: Option<u64>,
+    ) -> Self {
         Self {
+            prefix: prefix.into(),
             rx: Some(rx),
             remaining_exact: exact_len,
             delivered: None,
         }
     }
 
-    /// Like [`Self::streaming`], and `delivered` reports when a fixed-length
+    /// Like [`Self::prefixed`], and `delivered` reports when a fixed-length
     /// body has been fully taken. A zero-length body is delivered up front
     /// because hyper never polls it.
     fn streaming_tracked(
+        prefix: Vec<Bytes>,
         rx: mpsc::Receiver<Result<Frame<Bytes>, io::Error>>,
         exact_len: Option<u64>,
         delivered: Arc<AtomicBool>,
@@ -112,9 +148,21 @@ impl CaptureBody {
             delivered.store(true, Ordering::Release);
         }
         Self {
+            prefix: prefix.into(),
             rx: Some(rx),
             remaining_exact: exact_len,
             delivered: Some(delivered),
+        }
+    }
+
+    fn take_data(&mut self, len: usize) {
+        if let Some(rem) = self.remaining_exact.as_mut() {
+            *rem = rem.saturating_sub(len as u64);
+            if *rem == 0
+                && let Some(delivered) = &self.delivered
+            {
+                delivered.store(true, Ordering::Release);
+            }
         }
     }
 }
@@ -127,19 +175,20 @@ impl Body for CaptureBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        if let Some(bytes) = self.prefix.pop_front() {
+            self.take_data(bytes.len());
+            return Poll::Ready(Some(Ok(Frame::data(bytes))));
+        }
         let Some(rx) = self.rx.as_mut() else {
+            self.remaining_exact = Some(0);
             return Poll::Ready(None);
         };
         match rx.poll_recv(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(frame))) => {
-                if let (Some(rem), Some(data)) = (self.remaining_exact.as_mut(), frame.data_ref()) {
-                    *rem = rem.saturating_sub(data.len() as u64);
-                    if *rem == 0
-                        && let Some(delivered) = &self.delivered
-                    {
-                        delivered.store(true, Ordering::Release);
-                    }
+                if let Some(data) = frame.data_ref() {
+                    let len = data.len();
+                    self.take_data(len);
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
@@ -157,11 +206,11 @@ impl Body for CaptureBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.rx.is_none()
+        self.rx.is_none() && self.prefix.is_empty()
     }
 
     fn size_hint(&self) -> SizeHint {
-        if self.rx.is_none() {
+        if self.is_end_stream() {
             return SizeHint::with_exact(0);
         }
         match self.remaining_exact {
@@ -180,26 +229,53 @@ pub(crate) struct DrainOutcome {
     pub(crate) cancelled_connections: usize,
 }
 
+/// Everything a listener's connections share.
 pub(crate) struct ServerContext {
+    pub(crate) listener_id: u64,
     pub(crate) listener_addr: SocketAddr,
+    /// Serve non-proxy-aware clients (TLS routed by SNI).
+    pub(crate) invisible: bool,
+    /// Upstream port of invisible TLS clients.
+    pub(crate) invisible_tls_port: u16,
+    /// Writer scoped to this listener: it owns the records it begins.
     pub(crate) writer: CaptureWriter,
     pub(crate) shutdown_rx: watch::Receiver<bool>,
     pub(crate) drain_guard: mpsc::Sender<()>,
-    /// Hosts explicitly selected for inspection; `None` passes every
-    /// `CONNECT` through opaquely.
-    pub(crate) inspection: Option<Arc<super::intercept::Inspection>>,
+    pub(crate) tasks: Arc<TaskRegistry>,
+    pub(crate) engine: Arc<EngineCore>,
+    /// Explicit host → local origin interception overrides.
+    pub(crate) overrides: Arc<Vec<InspectionTarget>>,
+}
+
+impl ServerContext {
+    /// Spawns a task the listener can cancel on stop; it holds the drain
+    /// guard so an orderly stop waits for it.
+    pub(crate) fn spawn<F>(&self, fut: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let guard = self.drain_guard.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = guard;
+            fut.await
+        });
+        self.tasks.register(handle.abort_handle());
+        handle
+    }
 }
 
 /// Runs the TCP accept loop until `shutdown_rx` signals `true`. Drops the
 /// `TcpListener` immediately on exit so the port stops admitting connections.
 /// On an orderly stop, active streams get `drain_timeout` to finish; after a
 /// storage failure they are cancelled at once because nothing more of them
-/// can be stored. Cancelled records are finalized by the writer's sweep.
+/// can be stored. Cancelled records are finalized by the listener's sweep.
 pub(crate) async fn run_accept_loop(
     listener: TcpListener,
     ctx: Arc<ServerContext>,
     drain_timeout: Duration,
     mut drain_rx: mpsc::Receiver<()>,
+    tasks: Arc<TaskRegistry>,
 ) -> DrainOutcome {
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     let mut conn_tasks = JoinSet::new();
@@ -221,7 +297,7 @@ pub(crate) async fn run_accept_loop(
                         let _ = stream.set_nodelay(true);
                         let conn_ctx = Arc::clone(&ctx);
                         conn_tasks.spawn(async move {
-                            handle_client_connection(stream, peer_addr, conn_ctx).await;
+                            accept_client(stream, peer_addr, conn_ctx).await;
                         });
                     }
                     Err(err) => {
@@ -246,8 +322,9 @@ pub(crate) async fn run_accept_loop(
     // Stop accepting immediately and release the listening socket before draining.
     drop(listener);
     let health = Arc::clone(ctx.writer.health());
+    let scope = Arc::clone(ctx.writer.scope());
     // Drop our own copy of ServerContext (and its drain_guard) so drain_rx ends
-    // as soon as every spawned connection and body pump finishes.
+    // as soon as every spawned connection and task finishes.
     drop(ctx);
 
     let wait = if health.is_failed() {
@@ -266,16 +343,47 @@ pub(crate) async fn run_accept_loop(
     if !drained {
         // Mark cancellation before aborting so a pump that sees its client
         // body drop does not record the stop as a client cancellation.
-        health.mark_cancelled();
+        scope.mark_cancelled();
         cancelled_connections = conn_tasks.len();
         conn_tasks.abort_all();
         while conn_tasks.join_next().await.is_some() {}
+        // Detached tasks (tunnels, body pumps) see the stop and record their
+        // own end; whatever is still running after a grace period is aborted
+        // and left to the listener's sweep.
+        if !await_cancelled(&mut drain_rx).await {
+            tasks.abort_all();
+            await_cancelled(&mut drain_rx).await;
+        }
     }
 
     DrainOutcome {
         clean: drained && !health.is_failed(),
         cancelled_connections,
     }
+}
+
+/// Per client connection state shared by its requests.
+pub(super) struct ConnInfo {
+    pub(super) conn_id: ConnectionId,
+    pub(super) peer: SocketAddr,
+    pub(super) client: Arc<ClientConn>,
+    pub(super) pool: Arc<UpstreamPool>,
+}
+
+/// Dispatches an accepted socket: invisible TLS by SNI, else HTTP/1.1.
+async fn accept_client(stream: TcpStream, peer_addr: SocketAddr, ctx: Arc<ServerContext>) {
+    if ctx.invisible {
+        let mut first = [0u8; 1];
+        match tokio::time::timeout(FIRST_BYTE_TIMEOUT, stream.peek(&mut first)).await {
+            Ok(Ok(1)) if first[0] == 0x16 => {
+                super::intercept::serve_invisible_tls(stream, peer_addr, ctx).await;
+                return;
+            }
+            Ok(Ok(_)) => {}
+            _ => return,
+        }
+    }
+    handle_client_connection(stream, peer_addr, ctx).await;
 }
 
 async fn handle_client_connection(
@@ -300,23 +408,29 @@ async fn handle_client_connection(
     let (shared, tcp) = SharedTcp::new(stream);
     let client = ClientConn::new(tcp);
     let io = TokioIo::new(HalfCloseIo::new(shared, Arc::clone(&client)));
-    // Set once a CONNECT hands this connection to an opaque tunnel, which then
-    // owns finishing the connection record.
+    // Set once a CONNECT hands this connection to a tunnel, which then owns
+    // finishing the connection record.
     let tunneled = Arc::new(AtomicBool::new(false));
+    let conn = Arc::new(ConnInfo {
+        conn_id,
+        peer: peer_addr,
+        client: Arc::clone(&client),
+        pool: Arc::new(UpstreamPool::default()),
+    });
     let svc_ctx = Arc::clone(&ctx);
     let svc_tunneled = Arc::clone(&tunneled);
     let service = service_fn(move |req: Request<Incoming>| {
         let req_ctx = Arc::clone(&svc_ctx);
         let req_tunneled = Arc::clone(&svc_tunneled);
-        let req_client = Arc::clone(&client);
+        let req_conn = Arc::clone(&conn);
         let method = req.method().clone();
         let served = serve_request(&client, &method, async move {
-            handle_request(req, conn_id, peer_addr, &req_tunneled, req_ctx, &req_client).await
+            handle_request(req, &req_tunneled, req_ctx, &req_conn).await
         });
         async move { Ok::<_, std::convert::Infallible>(served.await) }
     });
 
-    let mut conn = Box::pin(
+    let mut server = Box::pin(
         server_http1::Builder::new()
             .keep_alive(true)
             .preserve_header_case(true)
@@ -328,18 +442,18 @@ async fn handle_client_connection(
     let mut graceful_signaled = false;
     let conn_result = loop {
         if !graceful_signaled && *shutdown_rx.borrow() {
-            conn.as_mut().graceful_shutdown();
+            server.as_mut().graceful_shutdown();
             graceful_signaled = true;
         }
         if graceful_signaled {
-            break conn.as_mut().await;
+            break server.as_mut().await;
         }
         tokio::select! {
             biased;
-            res = conn.as_mut() => break res,
+            res = server.as_mut() => break res,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
-                    conn.as_mut().graceful_shutdown();
+                    server.as_mut().graceful_shutdown();
                     graceful_signaled = true;
                 }
             }
@@ -364,19 +478,74 @@ pub(super) struct Target {
     pub(super) connect_host: String,
     pub(super) connect_port: u16,
     pub(super) origin_path_and_query: String,
+    /// `http` or `https`.
+    pub(super) scheme: &'static str,
+}
+
+/// TLS route of an intercepted session: how the upstream is authenticated
+/// and the trust decisions observed so far.
+pub(crate) struct TlsRoute {
+    /// Explicit override connector (its own roots, direct loopback dial).
+    explicit: Option<UpstreamTlsConnector>,
+    /// SNI and verification name.
+    pub(crate) server_name: String,
+    verified: AtomicU64,
+    accepted_invalid: Mutex<Option<UpstreamTrustCategory>>,
+    rejected: Mutex<Option<UpstreamTrustCategory>>,
+}
+
+impl TlsRoute {
+    pub(crate) fn engine(server_name: String) -> Self {
+        Self {
+            explicit: None,
+            server_name,
+            verified: AtomicU64::new(0),
+            accepted_invalid: Mutex::new(None),
+            rejected: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn explicit(connector: UpstreamTlsConnector, server_name: String) -> Self {
+        Self {
+            explicit: Some(connector),
+            ..Self::engine(server_name)
+        }
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let verified = self.verified.load(Ordering::Acquire);
+        let rejected = *self.rejected.lock().unwrap_or_else(|p| p.into_inner());
+        let accepted = *self
+            .accepted_invalid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match (rejected, accepted) {
+            (Some(category), _) => format!(
+                "upstream trust: {category} ({}); verified connections before rejection: {verified}",
+                category.describe()
+            ),
+            (None, Some(category)) => format!(
+                "upstream trust: {category} accepted (ignore upstream TLS errors); connections: {verified}"
+            ),
+            (None, None) if verified == 0 => "upstream trust: not attempted".to_string(),
+            (None, None) => format!(
+                "upstream trust: {} for {verified} connection(s)",
+                UpstreamTrustCategory::Verified
+            ),
+        }
+    }
 }
 
 /// How an exchange reaches its origin.
 pub(super) enum Route<'a> {
     /// Plain HTTP/1.1 over TCP to the target.
     Plain,
-    /// An inspected HTTPS host: TLS to the configured loopback origin,
-    /// authenticated against the host's configured roots and name.
-    Tls(&'a super::intercept::InspectedRoute),
+    /// TLS to the target (intercepted session).
+    Tls(&'a TlsRoute),
 }
 
-/// Upstream byte stream: plain TCP or validated TLS.
-enum UpstreamIo {
+/// Upstream byte stream: plain TCP or TLS.
+pub(super) enum UpstreamIo {
     Plain(TcpStream),
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
@@ -421,6 +590,29 @@ impl tokio::io::AsyncWrite for UpstreamIo {
     }
 }
 
+/// One idle upstream connection kept per client connection.
+#[derive(Default)]
+pub(crate) struct UpstreamPool {
+    slot: tokio::sync::Mutex<Option<(String, client_http1::SendRequest<CaptureBody>)>>,
+}
+
+impl UpstreamPool {
+    async fn checkout(&self, key: &str) -> Option<client_http1::SendRequest<CaptureBody>> {
+        let (pooled_key, mut sender) = self.slot.lock().await.take()?;
+        if pooled_key != key || sender.is_closed() {
+            return None;
+        }
+        match tokio::time::timeout(POOL_READY_TIMEOUT, sender.ready()).await {
+            Ok(Ok(())) => Some(sender),
+            _ => None,
+        }
+    }
+
+    async fn checkin(&self, key: String, sender: client_http1::SendRequest<CaptureBody>) {
+        *self.slot.lock().await = Some((key, sender));
+    }
+}
+
 enum TargetError {
     NotImplemented(&'static str),
     BadRequest(&'static str),
@@ -436,7 +628,7 @@ fn resolve_target(
     if let Some(scheme) = uri.scheme_str() {
         if !scheme.eq_ignore_ascii_case("http") {
             return Err(TargetError::NotImplemented(
-                "Only http:// requests are supported by this HTTP/1.1 capture listener.\n",
+                "Only http:// requests are supported in absolute form; use CONNECT for https.\n",
             ));
         }
         let authority = uri.authority().ok_or(TargetError::BadRequest(
@@ -455,17 +647,18 @@ fn resolve_target(
             connect_host,
             connect_port,
             origin_path_and_query,
+            scheme: "http",
         });
     }
 
-    // Origin-form fallback: only allowed when Host points to a distinct target.
+    // Origin-form: route by Host (invisible proxying of plain HTTP).
     let host_raw = headers
         .get(HOST)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or(TargetError::BadRequest(
-            "This is an explicit HTTP/1.1 capture proxy. Configure your HTTP client to use it as an HTTP proxy.\n",
+            "This is an HTTP proxy. Configure your HTTP client to use it as an HTTP proxy.\n",
         ))?;
     let authority: http::uri::Authority = host_raw
         .parse()
@@ -482,6 +675,7 @@ fn resolve_target(
         connect_host,
         connect_port,
         origin_path_and_query: origin_target(method, uri),
+        scheme: "http",
     })
 }
 
@@ -494,27 +688,30 @@ fn origin_target(method: &Method, uri: &Uri) -> String {
         .unwrap_or_else(|| "/".to_string())
 }
 
+/// Whether `host:port` addresses the listener itself. A wildcard bind
+/// (`0.0.0.0`, `::`) matches loopback and wildcard addresses.
 pub(super) fn is_self_target(host: &str, port: u16, listener_addr: SocketAddr) -> bool {
     if port != listener_addr.port() {
         return false;
     }
     let normalized = host.trim_matches(|c| c == '[' || c == ']');
+    let wildcard = listener_addr.ip().is_unspecified();
     if normalized.eq_ignore_ascii_case("localhost") {
-        return listener_addr.ip().is_loopback();
+        return listener_addr.ip().is_loopback() || wildcard;
     }
     match normalized.parse::<IpAddr>() {
-        Ok(ip) => ip == listener_addr.ip(),
+        Ok(ip) => {
+            ip == listener_addr.ip() || (wildcard && (ip.is_loopback() || ip.is_unspecified()))
+        }
         Err(_) => false,
     }
 }
 
 async fn handle_request(
     req: Request<Incoming>,
-    conn_id: ConnectionId,
-    peer: SocketAddr,
     tunneled: &AtomicBool,
     ctx: Arc<ServerContext>,
-    client: &Arc<ClientConn>,
+    conn: &Arc<ConnInfo>,
 ) -> Response<CaptureBody> {
     if *ctx.shutdown_rx.borrow() || ctx.writer.is_failed() {
         return plain_response(
@@ -524,7 +721,7 @@ async fn handle_request(
     }
 
     if *req.method() == Method::CONNECT {
-        return super::tunnel::handle_connect(req, conn_id, peer, tunneled, ctx, client).await;
+        return super::tunnel::handle_connect(req, conn, tunneled, ctx).await;
     }
 
     let target = match resolve_target(req.method(), req.uri(), req.headers(), ctx.listener_addr) {
@@ -539,18 +736,17 @@ async fn handle_request(
             return plain_response(StatusCode::BAD_GATEWAY, msg);
         }
     };
-    forward_exchange(req, conn_id, target, Route::Plain, ctx, client).await
+    forward_exchange(req, target, Route::Plain, ctx, conn).await
 }
 
 /// Records one exchange and forwards it to its origin over `route`,
 /// streaming both bodies through the capture writer.
 pub(super) async fn forward_exchange(
     req: Request<Incoming>,
-    conn_id: ConnectionId,
     target: Target,
     route: Route<'_>,
     ctx: Arc<ServerContext>,
-    client: &Arc<ClientConn>,
+    conn: &Arc<ConnInfo>,
 ) -> Response<CaptureBody> {
     let started_instant = Instant::now();
     let started_at_ms = now_ms();
@@ -566,7 +762,7 @@ pub(super) async fn forward_exchange(
     let req_has_body = !req.body().is_end_stream() || req_content_length.is_some();
 
     let request = NewRequest {
-        connection_id: Some(conn_id),
+        connection_id: Some(conn.conn_id),
         stream_id: None,
         method: method.as_str().to_string(),
         authority: target.authority_display.clone(),
@@ -581,12 +777,14 @@ pub(super) async fn forward_exchange(
             chunk_limit: None,
         }),
     };
+    let origin = ExchangeOrigin::new("proxy").with_scheme(target.scheme);
 
     let work = async {
         // From the begin on, an exchange whose serving future is dropped
         // (hyper observed the client end the connection) is recorded as a
         // client cancellation, even while storage is backpressured.
-        let Some((started, pending)) = PendingExchange::begin(&ctx, request, started_instant).await
+        let Some((started, pending)) =
+            PendingExchange::begin(&ctx, request, Some(origin), started_instant).await
         else {
             return plain_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -603,21 +801,20 @@ pub(super) async fn forward_exchange(
             method,
             req_has_te,
             req_content_length,
-            Arc::clone(client),
+            conn,
         )
         .await;
         pending.disarm();
         response
     };
-    let response = tokio::select! {
+    tokio::select! {
         biased;
         response = work => response,
         // Dropping `work` above records the cancellation.
-        () = client.reset_after_half_close() => {
+        () = conn.client.reset_after_half_close() => {
             plain_response(StatusCode::BAD_REQUEST, "Client connection reset.\n")
         }
-    };
-    response
+    }
 }
 
 /// Serves one request of a client connection. The request is marked in
@@ -647,6 +844,114 @@ where
     }
 }
 
+/// Outcome of waiting on hooks.
+enum HookWait<T> {
+    Done(T),
+    /// The listener is stopping; its sweep records the exchange.
+    Shutdown,
+    /// The client went away while the hook held the message.
+    ClientGone,
+}
+
+/// Awaits hooks, abandoning them (dropping their futures) when the client
+/// leaves or the listener stops, so a paused hook never blocks either.
+async fn await_hooks<F: Future>(
+    fut: F,
+    ctx: &ServerContext,
+    client: &ClientConn,
+) -> HookWait<F::Output> {
+    let mut shutdown = ctx.shutdown_rx.clone();
+    tokio::select! {
+        biased;
+        () = super::tunnel::wait_for_shutdown(&mut shutdown) => HookWait::Shutdown,
+        () = client.eof_held() => HookWait::ClientGone,
+        () = client.reset_after_half_close() => HookWait::ClientGone,
+        out = fut => HookWait::Done(out),
+    }
+}
+
+/// Reads body frames from a pump channel until it ends or exceeds `limit`.
+enum Buffered {
+    Complete(Vec<Bytes>),
+    Overflow(Vec<Bytes>, mpsc::Receiver<Result<Frame<Bytes>, io::Error>>),
+    Failed,
+}
+
+async fn buffer_channel(
+    mut rx: mpsc::Receiver<Result<Frame<Bytes>, io::Error>>,
+    limit: usize,
+) -> Buffered {
+    let mut chunks = Vec::new();
+    let mut total = 0usize;
+    while let Some(frame) = rx.recv().await {
+        match frame {
+            Ok(frame) => {
+                if let Ok(data) = frame.into_data()
+                    && !data.is_empty()
+                {
+                    total += data.len();
+                    chunks.push(data);
+                    if total > limit {
+                        return Buffered::Overflow(chunks, rx);
+                    }
+                }
+            }
+            Err(_) => return Buffered::Failed,
+        }
+    }
+    Buffered::Complete(chunks)
+}
+
+fn concat(chunks: &[Bytes]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(chunks.iter().map(Bytes::len).sum());
+    for chunk in chunks {
+        out.extend_from_slice(chunk);
+    }
+    out
+}
+
+fn header_list(map: &HeaderMap) -> HeaderList {
+    HeaderList(
+        map.iter()
+            .map(|(n, v)| {
+                (
+                    n.as_str().to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn header_fields(list: &HeaderList) -> Vec<HeaderField> {
+    list.iter()
+        .map(|(n, v)| HeaderField::new(n, v.as_bytes().to_vec()))
+        .collect()
+}
+
+/// Builds forwarded headers from an edited header list: hop-by-hop fields
+/// stripped, framing recomputed for a `len`-byte body.
+fn edited_headers(list: &HeaderList, len: usize, keep_zero_length: bool) -> HeaderMap {
+    let mut map = HeaderMap::with_capacity(list.len());
+    for (name, value) in list.iter() {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            map.append(name, value);
+        }
+    }
+    let mut map = copy_end_to_end_headers(&map, true);
+    map.remove(CONTENT_LENGTH);
+    if len > 0 || keep_zero_length {
+        map.insert(
+            CONTENT_LENGTH,
+            HeaderValue::from_str(&len.to_string()).expect("decimal length"),
+        );
+    }
+    map
+}
+
 /// Second half of [`forward_exchange`], run once the exchange is recorded.
 #[allow(clippy::too_many_arguments)]
 async fn forward_started(
@@ -659,113 +964,276 @@ async fn forward_started(
     method: Method,
     req_has_te: bool,
     req_content_length: Option<u64>,
-    client: Arc<ClientConn>,
+    conn: &Arc<ConnInfo>,
 ) -> Response<CaptureBody> {
     let (req_parts, req_incoming) = req.into_parts();
-    let origin_uri: Uri = match target.origin_path_and_query.parse() {
+    let hooks: HookList = ctx.engine.hooks();
+    let want_request_hooks = hooks.iter().any(|(_, h)| h.wants_requests());
+    let want_response_hooks = hooks.iter().any(|(_, h)| h.wants_responses());
+    let hook_ctx = HookContext {
+        listener_id: ctx.listener_id,
+        exchange_id: started.exchange_id,
+        client_addr: conn.peer,
+        scheme: target.scheme,
+        host: target.connect_host.clone(),
+        port: target.connect_port,
+    };
+
+    // Start recording (and relaying) the request body.
+    let (req_rx, req_pump_handle) = if let Some(req_body_id) = started.request_body_id {
+        let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, io::Error>>(BODY_CHANNEL_CAPACITY);
+        let writer = ctx.writer.clone();
+        let rev_id = started.request_revision_id;
+        let client = Arc::clone(&conn.client);
+        let handle = ctx.spawn(async move {
+            pump_request_body(req_incoming, req_body_id, rev_id, writer, tx, client).await
+        });
+        (Some(rx), Some(handle))
+    } else {
+        ctx.writer
+            .finish_message(started.request_revision_id, FinishMessage::complete())
+            .await;
+        (None, None)
+    };
+
+    // What is sent upstream: the original, or a hook's edit.
+    let mut sent_method = method.clone();
+    let mut sent_target = target.origin_path_and_query.clone();
+    let mut sent_headers = copy_end_to_end_headers(&req_parts.headers, req_has_te);
+    let mut sent_request: Option<ParsedRequest> = None;
+    let mut req_pump_handle = req_pump_handle;
+    let upstream_body = if want_request_hooks {
+        let buffered = match req_rx {
+            Some(rx) => buffer_channel(rx, HOOK_BODY_LIMIT).await,
+            None => Buffered::Complete(Vec::new()),
+        };
+        match buffered {
+            Buffered::Overflow(prefix, rx) => CaptureBody::prefixed(prefix, rx, req_content_length),
+            Buffered::Failed => {
+                let outcome = finish_req_pump(
+                    req_pump_handle.take(),
+                    &ctx.writer,
+                    started.request_revision_id,
+                )
+                .await;
+                return fail_request_body(&ctx, &started, outcome, started_instant).await;
+            }
+            Buffered::Complete(chunks) => {
+                let outcome = finish_req_pump(
+                    req_pump_handle.take(),
+                    &ctx.writer,
+                    started.request_revision_id,
+                )
+                .await;
+                if !matches!(outcome, PumpResult::Complete) {
+                    return fail_request_body(&ctx, &started, outcome, started_instant).await;
+                }
+                let mut draft = ParsedRequest {
+                    method: method.as_str().to_string(),
+                    target: target.origin_path_and_query.clone(),
+                    version: format_http_version(req_parts.version),
+                    headers: header_list(&req_parts.headers),
+                    body: concat(&chunks),
+                };
+                let run = match await_hooks(
+                    run_request_hooks(&hooks, &hook_ctx, &mut draft),
+                    &ctx,
+                    &conn.client,
+                )
+                .await
+                {
+                    HookWait::Done(run) => run,
+                    HookWait::Shutdown => {
+                        return plain_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Capture listener stopped while the request was held.\n",
+                        );
+                    }
+                    HookWait::ClientGone => {
+                        return finish_client_gone(&ctx, &started, started_instant).await;
+                    }
+                };
+                if let Some(applied_by) = &run.applied_by {
+                    let _ = ctx
+                        .writer
+                        .record_derived(DerivedRevision {
+                            exchange_id: started.exchange_id,
+                            direction: MessageDirection::Request,
+                            source_revision_id: None,
+                            method: Some(draft.method.clone()),
+                            target: Some(draft.target.clone()),
+                            status_code: None,
+                            reason_phrase: None,
+                            protocol_version: draft.version.clone(),
+                            headers: header_fields(&draft.headers),
+                            body: Some(draft.body.clone()),
+                            applied_by: applied_by.clone(),
+                            recorded_at_ms: now_ms(),
+                        })
+                        .await;
+                }
+                if run.action == HookAction::Drop {
+                    return finish_dropped(
+                        &ctx,
+                        started.exchange_id,
+                        started_instant,
+                        format!(
+                            "request dropped by {}",
+                            run.dropped_by.as_deref().unwrap_or("a hook")
+                        ),
+                        "Request dropped by the proxy.\n",
+                    )
+                    .await;
+                }
+                if run.applied_by.is_some() {
+                    match Method::from_bytes(draft.method.as_bytes()) {
+                        Ok(m) => sent_method = m,
+                        Err(_) => {
+                            return finish_dropped(
+                                &ctx,
+                                started.exchange_id,
+                                started_instant,
+                                format!("a hook produced an invalid method {:?}", draft.method),
+                                "Hook produced an invalid request.\n",
+                            )
+                            .await;
+                        }
+                    }
+                    sent_target = draft.origin_form().to_string();
+                    let keep_zero = draft.headers.get("content-length").is_some();
+                    sent_headers = edited_headers(&draft.headers, draft.body.len(), keep_zero);
+                }
+                let body = Bytes::from(draft.body.clone());
+                sent_request = Some(draft);
+                CaptureBody::full_bytes(body)
+            }
+        }
+    } else {
+        match req_rx {
+            Some(rx) => CaptureBody::streaming(rx, req_content_length),
+            None => CaptureBody::empty(),
+        }
+    };
+
+    let origin_uri: Uri = match sent_target.parse() {
         Ok(uri) => uri,
         Err(err) => {
+            let _ = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
             fail_before_response(
                 &ctx.writer,
                 started.exchange_id,
                 started.request_revision_id,
-                started.request_body_id.is_none(),
+                true,
                 ErrorCategory::ProtocolError,
-                format!(
-                    "invalid origin target '{}': {err}",
-                    target.origin_path_and_query
-                ),
+                format!("invalid origin target '{sent_target}': {err}"),
                 started_instant,
             )
             .await;
             return plain_response(StatusCode::BAD_REQUEST, "Invalid request target.\n");
         }
     };
-
-    // Connect to the upstream origin (and authenticate it for an inspected host).
-    let upstream_io = match connect_upstream(&target, &route).await {
-        Ok(io) => io,
-        Err(failure) => {
-            fail_before_response(
-                &ctx.writer,
-                started.exchange_id,
-                started.request_revision_id,
-                started.request_body_id.is_none(),
-                ErrorCategory::UpstreamConnectFailed,
-                failure.reason,
-                started_instant,
-            )
-            .await;
-            return failure.response;
-        }
-    };
-
-    let (mut sender, upstream_conn) = match client_http1::Builder::new()
-        .preserve_header_case(true)
-        .handshake(TokioIo::new(upstream_io))
-        .await
-    {
-        Ok(pair) => pair,
-        Err(err) => {
-            fail_before_response(
-                &ctx.writer,
-                started.exchange_id,
-                started.request_revision_id,
-                started.request_body_id.is_none(),
-                ErrorCategory::ProtocolError,
-                format!("upstream HTTP/1.1 handshake failed: {err}"),
-                started_instant,
-            )
-            .await;
-            return plain_response(
-                StatusCode::BAD_GATEWAY,
-                "Upstream HTTP/1.1 handshake failed.\n",
-            );
-        }
-    };
-
-    tokio::spawn(async move {
-        let _ = upstream_conn.await;
-    });
-
-    // Build forwarded upstream request headers (hop-by-hop stripped).
-    let mut upstream_headers = copy_end_to_end_headers(&req_parts.headers, req_has_te);
-    if !upstream_headers.contains_key(HOST)
+    if !sent_headers.contains_key(HOST)
         && let Ok(val) = HeaderValue::from_str(&target.authority_display)
     {
-        upstream_headers.insert(HOST, val);
+        sent_headers.insert(HOST, val);
     }
-    upstream_headers.insert(CONNECTION, HeaderValue::from_static("close"));
-
-    // Prepare streaming request body and pump task.
-    let (upstream_body, req_pump_handle) = if let Some(req_body_id) = started.request_body_id {
-        let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, io::Error>>(BODY_CHANNEL_CAPACITY);
-        let writer = ctx.writer.clone();
-        let rev_id = started.request_revision_id;
-        let handle = tokio::spawn(async move {
-            pump_request_body(req_incoming, req_body_id, rev_id, writer, tx, client).await
-        });
-        (CaptureBody::streaming(rx, req_content_length), Some(handle))
-    } else {
-        ctx.writer
-            .finish_message(started.request_revision_id, FinishMessage::complete())
-            .await;
-        (CaptureBody::empty(), None)
+    // Bodiless requests may reuse the idle upstream connection; a request
+    // with a body never does, so a stale connection cannot eat it.
+    let replayable = upstream_body.is_end_stream();
+    let pool_key = format!(
+        "{}://{}:{}#{}",
+        target.scheme,
+        target.connect_host,
+        target.connect_port,
+        match &route {
+            Route::Plain => "",
+            Route::Tls(tls) => tls.server_name.as_str(),
+        }
+    );
+    let build_request = |body: CaptureBody| {
+        let mut upstream_req = Request::new(body);
+        *upstream_req.method_mut() = sent_method.clone();
+        *upstream_req.uri_mut() = origin_uri.clone();
+        *upstream_req.version_mut() = Version::HTTP_11;
+        *upstream_req.headers_mut() = sent_headers.clone();
+        upstream_req
     };
 
-    let mut upstream_req = Request::new(upstream_body);
-    *upstream_req.method_mut() = method.clone();
-    *upstream_req.uri_mut() = origin_uri;
-    *upstream_req.version_mut() = Version::HTTP_11;
-    *upstream_req.headers_mut() = upstream_headers;
+    let pooled = if replayable {
+        conn.pool.checkout(&pool_key).await
+    } else {
+        None
+    };
+    let reused = pooled.is_some();
+    let mut sender = match pooled {
+        Some(sender) => sender,
+        None => match open_upstream(&ctx, &target, &route).await {
+            Ok(sender) => sender,
+            Err(failure) => {
+                let _ = finish_req_pump(
+                    req_pump_handle.take(),
+                    &ctx.writer,
+                    started.request_revision_id,
+                )
+                .await;
+                fail_before_response(
+                    &ctx.writer,
+                    started.exchange_id,
+                    started.request_revision_id,
+                    true,
+                    failure.category,
+                    failure.reason,
+                    started_instant,
+                )
+                .await;
+                return *failure.response;
+            }
+        },
+    };
 
     // Send request and await upstream response headers.
-    let upstream_resp = match sender.send_request(upstream_req).await {
+    let mut sent = sender.send_request(build_request(upstream_body)).await;
+    if sent.is_err() && reused && replayable {
+        // The idle connection closed under us; retry once on a fresh one.
+        match open_upstream(&ctx, &target, &route).await {
+            Ok(fresh) => {
+                sender = fresh;
+                let body = match &sent_request {
+                    Some(draft) => CaptureBody::full_bytes(Bytes::from(draft.body.clone())),
+                    None => CaptureBody::empty(),
+                };
+                sent = sender.send_request(build_request(body)).await;
+            }
+            Err(failure) => {
+                fail_before_response(
+                    &ctx.writer,
+                    started.exchange_id,
+                    started.request_revision_id,
+                    true,
+                    failure.category,
+                    failure.reason,
+                    started_instant,
+                )
+                .await;
+                return *failure.response;
+            }
+        }
+    }
+    let upstream_resp = match sent {
         Ok(resp) => resp,
         Err(err) => {
-            let req_outcome =
-                finish_req_pump(req_pump_handle, &ctx.writer, started.request_revision_id).await;
-            if matches!(req_outcome, PumpResult::Cancelled) || ctx.writer.health().is_cancelled() {
+            let req_outcome = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
+            if matches!(req_outcome, PumpResult::Cancelled) || ctx.writer.scope().is_cancelled() {
                 return plain_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Capture listener stopped before the upstream responded.\n",
@@ -800,6 +1268,23 @@ async fn forward_started(
             );
         }
     };
+    // The connection becomes reusable once this response's body is read.
+    conn.pool.checkin(pool_key, sender).await;
+    // In ignore-errors mode an accepted invalid upstream certificate is
+    // recorded on the exchange.
+    let upstream_note = match &route {
+        Route::Tls(tls) => tls
+            .accepted_invalid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map(|category| {
+                format!(
+                    "upstream TLS: {category} accepted ({}); ignore upstream TLS errors is on",
+                    category.describe()
+                )
+            }),
+        Route::Plain => None,
+    };
 
     let resp_recorded_at_ms = now_ms();
     let resp_status = upstream_resp.status();
@@ -816,7 +1301,7 @@ async fn forward_started(
     } else {
         parse_content_length(upstream_resp.headers())
     };
-    let resp_cannot_have_body = method == Method::HEAD
+    let resp_cannot_have_body = sent_method == Method::HEAD
         || resp_status.is_informational()
         || resp_status == StatusCode::NO_CONTENT
         || resp_status == StatusCode::NOT_MODIFIED;
@@ -827,7 +1312,7 @@ async fn forward_started(
             started.exchange_id,
             NewResponse {
                 status_code: resp_status.as_u16(),
-                reason_phrase: resp_reason,
+                reason_phrase: resp_reason.clone(),
                 protocol_version: format_http_version(resp_version),
                 headers: resp_headers_raw,
                 fidelity: HeaderFidelity::ParsedFields,
@@ -843,8 +1328,12 @@ async fn forward_started(
     {
         Ok(sr) => sr,
         Err(_) => {
-            let _ =
-                finish_req_pump(req_pump_handle, &ctx.writer, started.request_revision_id).await;
+            let _ = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
             return plain_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Capture storage failed while recording response.\n",
@@ -852,8 +1341,205 @@ async fn forward_started(
         }
     };
 
-    let (resp_parts, resp_incoming) = upstream_resp.into_parts();
+    let (resp_parts, mut resp_incoming) = upstream_resp.into_parts();
     let client_headers = copy_end_to_end_headers(&resp_parts.headers, resp_has_te);
+    let reason_ext = resp_parts
+        .extensions
+        .get::<hyper::ext::ReasonPhrase>()
+        .cloned();
+    let respond = |status: StatusCode, headers: HeaderMap, body: CaptureBody| {
+        let mut client_resp = Response::new(body);
+        *client_resp.status_mut() = status;
+        *client_resp.version_mut() = Version::HTTP_11;
+        *client_resp.headers_mut() = headers;
+        if status == resp_status
+            && let Some(reason) = &reason_ext
+        {
+            client_resp.extensions_mut().insert(reason.clone());
+        }
+        client_resp
+    };
+
+    // Response hooks: buffer the body (recording it), run hooks, then
+    // finish the exchange and forward the (possibly edited) response.
+    let mut prefix = Vec::new();
+    if want_response_hooks {
+        let mut complete = true;
+        if let Some(body_id) = started_resp.body_id {
+            match prebuffer_response(&mut resp_incoming, body_id, &ctx.writer).await {
+                Prebuffered::Complete(chunks) => prefix = chunks,
+                Prebuffered::Overflow(chunks) => {
+                    prefix = chunks;
+                    complete = false;
+                }
+                Prebuffered::Failed {
+                    category,
+                    reason,
+                    storage,
+                } => {
+                    let outcome = if storage {
+                        TerminalOutcome::Failed
+                    } else {
+                        TerminalOutcome::Interrupted
+                    };
+                    let finish = FinishMessage {
+                        outcome,
+                        error_category: Some(category),
+                        reason: Some(reason.clone()),
+                    };
+                    ctx.writer
+                        .finish_message(started_resp.revision_id, finish)
+                        .await;
+                    let _ = finish_req_pump(
+                        req_pump_handle.take(),
+                        &ctx.writer,
+                        started.request_revision_id,
+                    )
+                    .await;
+                    let _ = ctx
+                        .writer
+                        .finish_exchange(
+                            started.exchange_id,
+                            FinishExchange {
+                                outcome,
+                                ended_at_ms: Some(now_ms()),
+                                duration_ms: Some(elapsed_ms(&started_instant)),
+                                error_category: Some(category),
+                                reason: Some(reason),
+                            },
+                            true,
+                        )
+                        .await;
+                    return plain_response(
+                        StatusCode::BAD_GATEWAY,
+                        "Upstream response body failed.\n",
+                    );
+                }
+            }
+        }
+        if complete {
+            ctx.writer
+                .finish_message(started_resp.revision_id, FinishMessage::complete())
+                .await;
+            let req_result = finish_req_pump(
+                req_pump_handle.take(),
+                &ctx.writer,
+                started.request_revision_id,
+            )
+            .await;
+            if matches!(req_result, PumpResult::Cancelled) {
+                return plain_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Capture listener stopped before the exchange finished.\n",
+                );
+            }
+            let request_for_hooks = sent_request.clone().unwrap_or_else(|| ParsedRequest {
+                method: sent_method.as_str().to_string(),
+                target: sent_target.clone(),
+                version: format_http_version(req_parts.version),
+                headers: header_list(&req_parts.headers),
+                body: Vec::new(),
+            });
+            let mut draft = ParsedResponse {
+                version: format_http_version(resp_version),
+                status: resp_status.as_u16(),
+                reason: resp_reason.clone().unwrap_or_default(),
+                headers: header_list(&resp_parts.headers),
+                body: concat(&prefix),
+            };
+            let run = match await_hooks(
+                run_response_hooks(&hooks, &hook_ctx, &request_for_hooks, &mut draft),
+                &ctx,
+                &conn.client,
+            )
+            .await
+            {
+                HookWait::Done(run) => run,
+                HookWait::Shutdown => {
+                    return plain_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Capture listener stopped while the response was held.\n",
+                    );
+                }
+                HookWait::ClientGone => {
+                    return finish_client_gone(&ctx, &started, started_instant).await;
+                }
+            };
+            if let Some(applied_by) = &run.applied_by {
+                let _ = ctx
+                    .writer
+                    .record_derived(DerivedRevision {
+                        exchange_id: started.exchange_id,
+                        direction: MessageDirection::Response,
+                        source_revision_id: None,
+                        method: None,
+                        target: None,
+                        status_code: Some(draft.status),
+                        reason_phrase: Some(draft.reason.clone()),
+                        protocol_version: draft.version.clone(),
+                        headers: header_fields(&draft.headers),
+                        body: Some(draft.body.clone()),
+                        applied_by: applied_by.clone(),
+                        recorded_at_ms: now_ms(),
+                    })
+                    .await;
+            }
+            if run.action == HookAction::Drop {
+                return finish_dropped(
+                    &ctx,
+                    started.exchange_id,
+                    started_instant,
+                    format!(
+                        "response dropped by {}",
+                        run.dropped_by.as_deref().unwrap_or("a hook")
+                    ),
+                    "Response dropped by the proxy.\n",
+                )
+                .await;
+            }
+            let mut finish = final_exchange_finish(
+                TerminalOutcome::Complete,
+                None,
+                None,
+                req_result,
+                &started_instant,
+            );
+            if finish.reason.is_none() {
+                finish.reason = upstream_note.clone();
+            }
+            let _ = ctx
+                .writer
+                .finish_exchange(started.exchange_id, finish, true)
+                .await;
+            if run.applied_by.is_some() {
+                let status = StatusCode::from_u16(draft.status).unwrap_or(resp_status);
+                let headers =
+                    edited_headers(&draft.headers, draft.body.len(), !resp_cannot_have_body);
+                let mut response = respond(
+                    status,
+                    headers,
+                    CaptureBody::full_bytes(Bytes::from(draft.body)),
+                );
+                if (status != resp_status
+                    || draft.reason != resp_reason.clone().unwrap_or_default())
+                    && let Ok(reason) =
+                        hyper::ext::ReasonPhrase::try_from(draft.reason.into_bytes())
+                {
+                    response.extensions_mut().insert(reason);
+                }
+                return response;
+            }
+            let body = Bytes::from(concat(&prefix));
+            let mut headers = client_headers;
+            if resp_has_te {
+                headers.insert(
+                    CONTENT_LENGTH,
+                    HeaderValue::from_str(&body.len().to_string()).expect("decimal length"),
+                );
+            }
+            return respond(resp_status, headers, CaptureBody::full_bytes(body));
+        }
+    }
 
     let client_body = if let Some(resp_body_id) = started_resp.body_id {
         let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, io::Error>>(BODY_CHANNEL_CAPACITY);
@@ -861,11 +1547,10 @@ async fn forward_started(
         let resp_rev_id = started_resp.revision_id;
         let exchange_id = started.exchange_id;
         let req_rev_id = started.request_revision_id;
-        let _drain_guard = ctx.drain_guard.clone();
         let delivered = Arc::new(AtomicBool::new(false));
         let pump_delivered = Arc::clone(&delivered);
-        tokio::spawn(async move {
-            let _guard = _drain_guard;
+        let req_pump_handle = req_pump_handle.take();
+        ctx.spawn(async move {
             pump_response_body(
                 resp_incoming,
                 resp_body_id,
@@ -877,16 +1562,26 @@ async fn forward_started(
                 pump_ctx,
                 tx,
                 pump_delivered,
+                upstream_note,
             )
             .await;
         });
-        CaptureBody::streaming_tracked(rx, resp_content_length, delivered)
+        CaptureBody::streaming_tracked(
+            std::mem::take(&mut prefix),
+            rx,
+            resp_content_length,
+            delivered,
+        )
     } else {
         // No response body (HEAD, 204, 304, 1xx): wait for request body pump,
         // finalize response and exchange, and await SQLite commit before
         // returning the response to the client.
-        let req_result =
-            finish_req_pump(req_pump_handle, &ctx.writer, started.request_revision_id).await;
+        let req_result = finish_req_pump(
+            req_pump_handle.take(),
+            &ctx.writer,
+            started.request_revision_id,
+        )
+        .await;
         if matches!(req_result, PumpResult::Cancelled) {
             return plain_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -896,51 +1591,354 @@ async fn forward_started(
         ctx.writer
             .finish_message(started_resp.revision_id, FinishMessage::complete())
             .await;
-        let exchange_finish = match req_result {
-            PumpResult::Complete => {
-                FinishExchange::complete(Some(now_ms()), Some(elapsed_ms(&started_instant)))
-            }
-            PumpResult::ClientCancelled => FinishExchange {
-                outcome: TerminalOutcome::Interrupted,
-                ended_at_ms: Some(now_ms()),
-                duration_ms: Some(elapsed_ms(&started_instant)),
-                error_category: Some(ErrorCategory::ClientCancelled),
-                reason: Some("client cancelled request body".to_string()),
-            },
-            PumpResult::StorageFailed => FinishExchange {
-                outcome: TerminalOutcome::Failed,
-                ended_at_ms: Some(now_ms()),
-                duration_ms: Some(elapsed_ms(&started_instant)),
-                error_category: Some(ErrorCategory::StorageError),
-                reason: Some("capture storage failed".to_string()),
-            },
-            PumpResult::UpstreamError(reason) => FinishExchange {
-                outcome: TerminalOutcome::Interrupted,
-                ended_at_ms: Some(now_ms()),
-                duration_ms: Some(elapsed_ms(&started_instant)),
-                error_category: Some(ErrorCategory::UpstreamDisconnected),
-                reason: Some(reason),
-            },
-            PumpResult::Cancelled => unreachable!("returned above"),
-        };
+        let mut finish = final_exchange_finish(
+            TerminalOutcome::Complete,
+            None,
+            None,
+            req_result,
+            &started_instant,
+        );
+        if finish.reason.is_none() {
+            finish.reason = upstream_note.clone();
+        }
         let _ = ctx
             .writer
-            .finish_exchange(started.exchange_id, exchange_finish, true)
+            .finish_exchange(started.exchange_id, finish, true)
             .await;
         CaptureBody::empty()
     };
 
-    let mut client_resp = Response::new(client_body);
-    *client_resp.status_mut() = resp_status;
-    *client_resp.version_mut() = Version::HTTP_11;
-    *client_resp.headers_mut() = client_headers;
-    if let Some(reason) = resp_parts.extensions.get::<hyper::ext::ReasonPhrase>() {
-        client_resp.extensions_mut().insert(reason.clone());
-    }
-    client_resp
+    respond(resp_status, client_headers, client_body)
 }
 
-#[derive(Debug)]
+/// Result of reading a response body before hooks.
+enum Prebuffered {
+    Complete(Vec<Bytes>),
+    Overflow(Vec<Bytes>),
+    Failed {
+        category: ErrorCategory,
+        reason: String,
+        storage: bool,
+    },
+}
+
+/// Reads (and records) up to [`HOOK_BODY_LIMIT`] bytes of a response body.
+async fn prebuffer_response(
+    incoming: &mut Incoming,
+    body_id: BodyId,
+    writer: &CaptureWriter,
+) -> Prebuffered {
+    let mut chunks = Vec::new();
+    let mut total = 0usize;
+    while let Some(frame) = incoming.frame().await {
+        match frame {
+            Ok(frame) => {
+                let Ok(data) = frame.into_data() else {
+                    continue;
+                };
+                if data.is_empty() {
+                    continue;
+                }
+                if writer.append_body(body_id, data.clone()).await.is_err() {
+                    return Prebuffered::Failed {
+                        category: ErrorCategory::StorageError,
+                        reason: "capture storage failed during response body".to_string(),
+                        storage: true,
+                    };
+                }
+                total += data.len();
+                chunks.push(data);
+                if total > HOOK_BODY_LIMIT {
+                    return Prebuffered::Overflow(chunks);
+                }
+            }
+            Err(err) => {
+                return Prebuffered::Failed {
+                    category: ErrorCategory::UpstreamDisconnected,
+                    reason: format!("upstream error during response body: {err}"),
+                    storage: false,
+                };
+            }
+        }
+    }
+    Prebuffered::Complete(chunks)
+}
+
+/// Terminal state of an exchange whose response ended with `resp_outcome`,
+/// given how the request body ended.
+fn final_exchange_finish(
+    resp_outcome: TerminalOutcome,
+    resp_category: Option<ErrorCategory>,
+    resp_reason: Option<String>,
+    req_result: PumpResult,
+    started_instant: &Instant,
+) -> FinishExchange {
+    let (outcome, category, reason) = if resp_outcome != TerminalOutcome::Complete {
+        (resp_outcome, resp_category, resp_reason)
+    } else {
+        match req_result {
+            PumpResult::Complete | PumpResult::Cancelled => (TerminalOutcome::Complete, None, None),
+            PumpResult::ClientCancelled => (
+                TerminalOutcome::Interrupted,
+                Some(ErrorCategory::ClientCancelled),
+                Some("client cancelled request body".to_string()),
+            ),
+            PumpResult::StorageFailed => (
+                TerminalOutcome::Failed,
+                Some(ErrorCategory::StorageError),
+                Some("capture storage failed".to_string()),
+            ),
+            PumpResult::UpstreamError(reason) => (
+                TerminalOutcome::Interrupted,
+                Some(ErrorCategory::UpstreamDisconnected),
+                Some(reason),
+            ),
+        }
+    };
+    FinishExchange {
+        outcome,
+        ended_at_ms: Some(now_ms()),
+        duration_ms: Some(elapsed_ms(started_instant)),
+        error_category: category,
+        reason,
+    }
+}
+
+/// Ends an exchange whose request body failed before it was sent.
+async fn fail_request_body(
+    ctx: &ServerContext,
+    started: &StartedExchange,
+    outcome: PumpResult,
+    started_instant: Instant,
+) -> Response<CaptureBody> {
+    if matches!(outcome, PumpResult::Cancelled) {
+        return plain_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Capture listener stopped before the request was sent.\n",
+        );
+    }
+    let _ = ctx
+        .writer
+        .finish_exchange(
+            started.exchange_id,
+            final_exchange_finish(
+                TerminalOutcome::Complete,
+                None,
+                None,
+                outcome,
+                &started_instant,
+            ),
+            true,
+        )
+        .await;
+    plain_response(StatusCode::BAD_REQUEST, "Request body failed.\n")
+}
+
+async fn finish_client_gone(
+    ctx: &ServerContext,
+    started: &StartedExchange,
+    started_instant: Instant,
+) -> Response<CaptureBody> {
+    let _ = ctx
+        .writer
+        .finish_exchange(
+            started.exchange_id,
+            FinishExchange {
+                outcome: TerminalOutcome::Interrupted,
+                ended_at_ms: Some(now_ms()),
+                duration_ms: Some(elapsed_ms(&started_instant)),
+                error_category: Some(ErrorCategory::ClientCancelled),
+                reason: Some(
+                    "client disconnected while a proxy hook held the exchange".to_string(),
+                ),
+            },
+            true,
+        )
+        .await;
+    plain_response(StatusCode::BAD_REQUEST, "Client connection closed.\n")
+}
+
+async fn finish_dropped(
+    ctx: &ServerContext,
+    exchange_id: ExchangeId,
+    started_instant: Instant,
+    reason: String,
+    body: &'static str,
+) -> Response<CaptureBody> {
+    let _ = ctx
+        .writer
+        .finish_exchange(
+            exchange_id,
+            FinishExchange {
+                outcome: TerminalOutcome::Interrupted,
+                ended_at_ms: Some(now_ms()),
+                duration_ms: Some(elapsed_ms(&started_instant)),
+                error_category: Some(ErrorCategory::Other),
+                reason: Some(reason),
+            },
+            true,
+        )
+        .await;
+    plain_response(StatusCode::BAD_GATEWAY, body)
+}
+
+/// Why the upstream could not be reached: the stored reason and category and
+/// the response the client receives.
+struct UpstreamFailure {
+    category: ErrorCategory,
+    reason: String,
+    response: Box<Response<CaptureBody>>,
+}
+
+/// Dials, authenticates and handshakes a new upstream HTTP/1.1 connection.
+async fn open_upstream(
+    ctx: &ServerContext,
+    target: &Target,
+    route: &Route<'_>,
+) -> Result<client_http1::SendRequest<CaptureBody>, UpstreamFailure> {
+    let io = connect_upstream(ctx, target, route).await?;
+    match client_http1::Builder::new()
+        .preserve_header_case(true)
+        .handshake(TokioIo::new(io))
+        .await
+    {
+        Ok((sender, connection)) => {
+            // Not registered with the listener: an idle pooled connection
+            // must not hold up a drain. It ends with its client connection.
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            Ok(sender)
+        }
+        Err(err) => Err(UpstreamFailure {
+            category: ErrorCategory::ProtocolError,
+            reason: format!("upstream HTTP/1.1 handshake failed: {err}"),
+            response: Box::new(plain_response(
+                StatusCode::BAD_GATEWAY,
+                "Upstream HTTP/1.1 handshake failed.\n",
+            )),
+        }),
+    }
+}
+
+async fn connect_upstream(
+    ctx: &ServerContext,
+    target: &Target,
+    route: &Route<'_>,
+) -> Result<UpstreamIo, UpstreamFailure> {
+    let connect_host = target.connect_host.trim_matches(|c| c == '[' || c == ']');
+    let explicit = matches!(route, Route::Tls(tls) if tls.explicit.is_some());
+    let config = ctx.engine.config();
+    let dialed = if explicit {
+        // Explicit overrides point at a loopback socket address.
+        match tokio::time::timeout(
+            UPSTREAM_CONNECT_TIMEOUT,
+            TcpStream::connect((connect_host, target.connect_port)),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out")),
+        }
+    } else {
+        config
+            .dialer
+            .connect(connect_host, target.connect_port)
+            .await
+    };
+    let tcp = match dialed {
+        Ok(stream) => {
+            let _ = stream.set_nodelay(true);
+            stream
+        }
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+            return Err(UpstreamFailure {
+                category: ErrorCategory::UpstreamConnectFailed,
+                reason: format!(
+                    "timed out connecting to {}:{}",
+                    target.connect_host, target.connect_port
+                ),
+                response: Box::new(plain_response(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Upstream connection timed out.\n",
+                )),
+            });
+        }
+        Err(err) => {
+            return Err(UpstreamFailure {
+                category: ErrorCategory::UpstreamConnectFailed,
+                reason: format!(
+                    "could not connect to {}:{}: {err}",
+                    target.connect_host, target.connect_port
+                ),
+                response: Box::new(plain_response(
+                    StatusCode::BAD_GATEWAY,
+                    "Upstream connection failed.\n",
+                )),
+            });
+        }
+    };
+    let Route::Tls(tls_route) = route else {
+        return Ok(UpstreamIo::Plain(tcp));
+    };
+    let result = match &tls_route.explicit {
+        Some(connector) => connector
+            .connect(tcp, &tls_route.server_name)
+            .await
+            .map(|s| (s, UpstreamTrustCategory::Verified)),
+        None => match config.upstream_tls() {
+            Ok(tls) => tls
+                .connect(
+                    tcp,
+                    &tls_route.server_name,
+                    config.settings.tls.ignore_upstream_errors,
+                )
+                .await
+                .map(|s| (s.stream, s.trust)),
+            Err(reason) => {
+                return Err(UpstreamFailure {
+                    category: ErrorCategory::UpstreamConnectFailed,
+                    reason: format!("upstream TLS is not configured: {reason}"),
+                    response: Box::new(plain_response(
+                        StatusCode::BAD_GATEWAY,
+                        "Upstream TLS is not configured.\n",
+                    )),
+                });
+            }
+        },
+    };
+    match result {
+        Ok((tls, trust)) => {
+            tls_route.verified.fetch_add(1, Ordering::AcqRel);
+            if trust != UpstreamTrustCategory::Verified {
+                *tls_route
+                    .accepted_invalid
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(trust);
+            }
+            Ok(UpstreamIo::Tls(Box::new(tls)))
+        }
+        Err(err) => {
+            *tls_route.rejected.lock().unwrap_or_else(|p| p.into_inner()) = Some(err.category);
+            let body = format!(
+                "Upstream certificate rejected ({}): {}. The origin did not pass validation, so this intercepted connection is closed.\n",
+                err.category,
+                err.category.describe()
+            );
+            let mut response = text_response(StatusCode::BAD_GATEWAY, body);
+            response
+                .headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("close"));
+            Err(UpstreamFailure {
+                category: ErrorCategory::UpstreamConnectFailed,
+                reason: err.to_string(),
+                response: Box::new(response),
+            })
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 enum PumpResult {
     Complete,
     ClientCancelled,
@@ -986,7 +1984,7 @@ async fn pump_request_body(
         let Some(frame_res) = next else {
             break;
         };
-        if writer.health().is_cancelled() {
+        if writer.scope().is_cancelled() {
             return PumpResult::Cancelled;
         }
         match frame_res {
@@ -1013,7 +2011,7 @@ async fn pump_request_body(
                     return PumpResult::StorageFailed;
                 }
                 if tx.send(Ok(frame)).await.is_err() {
-                    if writer.health().is_cancelled() {
+                    if writer.scope().is_cancelled() {
                         return PumpResult::Cancelled;
                     }
                     writer
@@ -1034,7 +2032,7 @@ async fn pump_request_body(
                 }
             }
             Err(err) => {
-                if writer.health().is_cancelled() {
+                if writer.scope().is_cancelled() {
                     return PumpResult::Cancelled;
                 }
                 let reason = format!("client disconnected during request body: {err}");
@@ -1070,7 +2068,7 @@ async fn finish_req_pump(
     };
     match handle.await {
         Ok(res) => res,
-        Err(_) if writer.health().is_cancelled() => PumpResult::Cancelled,
+        Err(_) if writer.scope().is_cancelled() => PumpResult::Cancelled,
         Err(_) => {
             writer
                 .finish_message(
@@ -1099,6 +2097,7 @@ async fn pump_response_body(
     ctx: Arc<ServerContext>,
     tx: mpsc::Sender<Result<Frame<Bytes>, io::Error>>,
     delivered: Arc<AtomicBool>,
+    complete_note: Option<String>,
 ) {
     let mut resp_outcome = TerminalOutcome::Complete;
     let mut resp_category: Option<ErrorCategory> = None;
@@ -1176,9 +2175,20 @@ async fn pump_response_body(
 
     let req_result = finish_req_pump(req_pump_handle, &ctx.writer, req_rev_id).await;
 
-    // A stream the session cancelled (drain expired or storage failed) is
-    // finalized by the writer's sweep with the session's own cause.
-    if ctx.writer.health().is_cancelled() || matches!(req_result, PumpResult::Cancelled) {
+    // After a storage failure the stream records that failure itself, while
+    // small terminal updates may still commit, whatever cut it off (its own
+    // append, or the cancellation the failure triggered). A stream the
+    // listener cancelled for another reason (drain expired) is finalized by
+    // the listener's sweep with its own cause.
+    if ctx.writer.is_failed() {
+        if resp_outcome == TerminalOutcome::Complete
+            || resp_category != Some(ErrorCategory::StorageError)
+        {
+            resp_outcome = TerminalOutcome::Failed;
+            resp_category = Some(ErrorCategory::StorageError);
+            resp_reason = Some("capture storage failed during response body".to_string());
+        }
+    } else if ctx.writer.scope().is_cancelled() || matches!(req_result, PumpResult::Cancelled) {
         return;
     }
 
@@ -1193,116 +2203,22 @@ async fn pump_response_body(
         )
         .await;
 
-    let (final_outcome, final_category, final_reason) = if resp_outcome != TerminalOutcome::Complete
-    {
-        (resp_outcome, resp_category, resp_reason)
-    } else {
-        match req_result {
-            PumpResult::Complete => (TerminalOutcome::Complete, None, None),
-            PumpResult::ClientCancelled => (
-                TerminalOutcome::Interrupted,
-                Some(ErrorCategory::ClientCancelled),
-                Some("client cancelled request body".to_string()),
-            ),
-            PumpResult::StorageFailed => (
-                TerminalOutcome::Failed,
-                Some(ErrorCategory::StorageError),
-                Some("capture storage failed".to_string()),
-            ),
-            PumpResult::UpstreamError(reason) => (
-                TerminalOutcome::Interrupted,
-                Some(ErrorCategory::UpstreamDisconnected),
-                Some(reason),
-            ),
-            PumpResult::Cancelled => unreachable!("returned above"),
-        }
-    };
+    let mut finish = final_exchange_finish(
+        resp_outcome,
+        resp_category,
+        resp_reason,
+        req_result,
+        &started_instant,
+    );
+    if finish.outcome == TerminalOutcome::Complete && finish.reason.is_none() {
+        finish.reason = complete_note;
+    }
 
     // Wait for SQLite commit before dropping `tx` (which signals EOF to the
     // client) so the exchange is durable as soon as the client receives EOF.
-    let _ = ctx
-        .writer
-        .finish_exchange(
-            exchange_id,
-            FinishExchange {
-                outcome: final_outcome,
-                ended_at_ms: Some(now_ms()),
-                duration_ms: Some(elapsed_ms(&started_instant)),
-                error_category: final_category,
-                reason: final_reason,
-            },
-            true,
-        )
-        .await;
+    let _ = ctx.writer.finish_exchange(exchange_id, finish, true).await;
 
     drop(tx);
-}
-
-/// Why the upstream could not be reached: the stored reason and the
-/// response the client receives.
-struct UpstreamFailure {
-    reason: String,
-    response: Response<CaptureBody>,
-}
-
-async fn connect_upstream(
-    target: &Target,
-    route: &Route<'_>,
-) -> Result<UpstreamIo, UpstreamFailure> {
-    let connect_host = target.connect_host.trim_matches(|c| c == '[' || c == ']');
-    let tcp = match tokio::time::timeout(
-        UPSTREAM_CONNECT_TIMEOUT,
-        TcpStream::connect((connect_host, target.connect_port)),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => {
-            let _ = stream.set_nodelay(true);
-            stream
-        }
-        Ok(Err(err)) => {
-            return Err(UpstreamFailure {
-                reason: format!(
-                    "could not connect to {}:{}: {err}",
-                    target.connect_host, target.connect_port
-                ),
-                response: plain_response(StatusCode::BAD_GATEWAY, "Upstream connection failed.\n"),
-            });
-        }
-        Err(_) => {
-            return Err(UpstreamFailure {
-                reason: format!(
-                    "timed out connecting to {}:{}",
-                    target.connect_host, target.connect_port
-                ),
-                response: plain_response(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "Upstream connection timed out.\n",
-                ),
-            });
-        }
-    };
-    match route {
-        Route::Plain => Ok(UpstreamIo::Plain(tcp)),
-        Route::Tls(inspected) => match inspected.connect_tls(tcp).await {
-            Ok(tls) => Ok(UpstreamIo::Tls(Box::new(tls))),
-            Err(err) => {
-                let body = format!(
-                    "Upstream certificate rejected ({}): {}. The selected host's origin did not pass validation against its configured roots and host name, so this inspected connection is closed.\n",
-                    err.category,
-                    err.category.describe()
-                );
-                let mut response = text_response(StatusCode::BAD_GATEWAY, body);
-                response
-                    .headers_mut()
-                    .insert(CONNECTION, HeaderValue::from_static("close"));
-                Err(UpstreamFailure {
-                    reason: err.to_string(),
-                    response,
-                })
-            }
-        },
-    }
 }
 
 pub(super) async fn fail_before_response(

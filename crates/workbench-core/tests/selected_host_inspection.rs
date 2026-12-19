@@ -131,7 +131,7 @@ struct OriginStats {
 }
 
 /// Owned loopback HTTPS origin answering each request with a fixed body, one
-/// request per connection (the listener forwards with `Connection: close`).
+/// request per connection (it answers with `Connection: close`).
 struct Origin {
     addr: SocketAddr,
     stats: Arc<OriginStats>,
@@ -471,16 +471,16 @@ fn selected_host_is_inspected_with_a_project_ca_leaf_and_a_validated_upstream() 
     );
     assert_eq!(second.status, 200);
 
-    // A request for another host (or the default port) inside the session is
-    // refused, not forwarded.
+    // Inside an intercepted session every request goes to the CONNECT
+    // authority, whatever its Host header says (no 421 any more).
     for host in ["other.m32.test:8443", HOST] {
-        let misdirected = request(&mut tls, "GET", "/", host, "");
-        assert_eq!(misdirected.status, 421, "{host}");
+        let routed = request(&mut tls, "GET", "/", host, "");
+        assert_eq!(routed.status, 200, "{host}");
     }
 
     close_politely(tls);
-    let rows = bench.wait_settled(3);
-    assert_eq!(origin.stats.requests.load(Ordering::Acquire), 2);
+    let rows = bench.wait_settled(5);
+    assert_eq!(origin.stats.requests.load(Ordering::Acquire), 4);
     {
         let heads = origin.stats.request_heads.lock().unwrap();
         assert!(heads[0].starts_with("GET /m32/inspect?case=one HTTP/1.1"));
@@ -515,7 +515,7 @@ fn selected_host_is_inspected_with_a_project_ca_leaf_and_a_validated_upstream() 
     assert!(reason.contains("inspected TLS session"), "{reason}");
     assert!(reason.contains("project CA #1"), "{reason}");
     assert!(
-        reason.contains("upstream trust: verified for 2 connection(s)"),
+        reason.contains("upstream trust: verified for 4 connection(s)"),
         "{reason}"
     );
     assert!(reason.contains("client trust: accepted"), "{reason}");
@@ -683,15 +683,18 @@ fn invalid_upstream_certificates_end_the_inspected_connection_with_a_category() 
     }
 }
 
+/// Interception is the default; a host on the pass-through list keeps an
+/// end-to-end tunnel that stores no content.
 #[test]
-fn other_hosts_pass_through_opaquely_while_a_host_is_selected() {
+fn pass_through_hosts_stay_opaque_while_a_host_is_selected() {
     let mut bench = Bench::new("passthrough");
     let (chain, key) = bench.origin_root.leaf(&[HOST], false);
     let selected = Origin::spawn(chain, key);
-    // A second origin with its own identity, not selected.
+    // A second origin with its own identity, on the pass-through list.
     let other_root = Ca::generate("m32 unselected origin root");
     let (chain, key) = other_root.leaf(&["127.0.0.1"], false);
     let other = Origin::spawn(chain, key);
+    pass_through_loopback(&mut bench);
     let listener = bench.start(vec![bench.target(selected.addr)]);
 
     let (tcp, head) = send_connect(listener, &other.addr.to_string());
@@ -870,6 +873,7 @@ fn history_filters_page_inspected_and_opaque_traffic_by_metadata_only() {
     let other_root = Ca::generate("m41 opaque origin root");
     let (chain, key) = other_root.leaf(&["127.0.0.1"], false);
     let other = Origin::spawn(chain, key);
+    pass_through_loopback(&mut bench);
     let listener = bench.start(vec![bench.target(selected.addr)]);
 
     let (tcp, head) = send_connect(listener, &format!("{HOST}:{HOST_PORT}"));
@@ -971,4 +975,17 @@ fn history_filters_page_inspected_and_opaque_traffic_by_metadata_only() {
         RESPONSE_BODY.as_bytes()
     );
     assert!(reader.read_stats().body_chunk_rows > 0);
+}
+
+/// Puts `127.0.0.1` on the engine's pass-through list.
+fn pass_through_loopback(bench: &mut Bench) {
+    bench
+        .core
+        .engine()
+        .unwrap()
+        .set_settings(workbench_core::ProxySettings {
+            pass_through: vec!["127.0.0.1".into()],
+            ..Default::default()
+        })
+        .unwrap();
 }

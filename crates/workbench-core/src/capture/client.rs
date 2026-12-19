@@ -38,7 +38,8 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::project::{
-    ErrorCategory, ExchangeId, FinishExchange, NewRequest, StartedExchange, TerminalOutcome,
+    ErrorCategory, ExchangeId, ExchangeOrigin, FinishExchange, NewRequest, StartedExchange,
+    TerminalOutcome,
 };
 
 use super::http1::{ServerContext, elapsed_ms, now_ms};
@@ -342,12 +343,13 @@ impl PendingExchange {
     pub(crate) async fn begin(
         ctx: &ServerContext,
         request: NewRequest,
+        origin: Option<ExchangeOrigin>,
         started_instant: Instant,
     ) -> Option<(StartedExchange, Self)> {
         let (tx, rx) = oneshot::channel();
         let writer = ctx.writer.clone();
         let task = tokio::spawn(async move {
-            let result = writer.begin_exchange(request).await;
+            let result = writer.begin_exchange_with_origin(request, origin).await;
             let _ = tx.send(result.as_ref().ok().map(|s| s.exchange_id));
             result
         });
@@ -399,8 +401,7 @@ impl Drop for PendingExchange {
                 },
                 Recorded::Done => return,
             };
-            let health = writer.health();
-            if health.is_failed() || health.is_cancelled() {
+            if writer.health().is_failed() || writer.scope().is_cancelled() {
                 return;
             }
             let finish = FinishExchange {
