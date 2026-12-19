@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use workbench_core::browse::{self, LiveRefreshRequest};
-use workbench_core::{CaptureConfig, ExchangeId, ListenerState};
+use workbench_core::{CaptureConfig, ListenerState};
 
 use super::history::run_read;
 use super::{AppState, ToastLevel};
@@ -168,25 +168,26 @@ impl AppState {
         let Some(browse) = self.browse.as_mut() else {
             return;
         };
+        if self.history_filter.is_some() {
+            // Any response, annotation or committed body window can change
+            // membership. Coalesce arrivals during a page / anchor read.
+            if !browse.session.page_loading() && !browse.session.anchor_pending() {
+                self.live_refresh_needed = false;
+                self.pending_updated_ids.clear();
+                self.requery_filtered_history(cx);
+            }
+            return;
+        }
         let updated_ids: Vec<_> = self.pending_updated_ids.iter().copied().collect();
         let Some(request) = browse.session.live_refresh_request(&updated_ids) else {
             return;
         };
-        let recheck_selection = browse.selection.filter(|id| {
-            self.history_filter != browse::HistoryFilter::default()
-                && self.pending_updated_ids.contains(id)
-        });
         self.live_refresh_needed = false;
         self.pending_updated_ids.clear();
-        self.spawn_live_refresh(request, recheck_selection, cx);
+        self.spawn_live_refresh(request, cx);
     }
 
-    fn spawn_live_refresh(
-        &mut self,
-        request: LiveRefreshRequest,
-        recheck_selection: Option<ExchangeId>,
-        cx: &mut Context<Self>,
-    ) {
+    fn spawn_live_refresh(&mut self, request: LiveRefreshRequest, cx: &mut Context<Self>) {
         let Some(browse) = self.browse.as_ref() else {
             return;
         };
@@ -219,12 +220,7 @@ impl AppState {
                         // Keep a user who scrolled away anchored on the same rows.
                         this.scroll_request = Some(prev_top + outcome.prepended);
                     }
-                    if (recheck_selection.is_some() && recheck_selection == browse.selection)
-                        || (outcome.updated_selected
-                            && this.history_filter != browse::HistoryFilter::default())
-                    {
-                        this.check_filtered_selection(cx);
-                    } else if outcome.updated_selected
+                    if outcome.updated_selected
                         && let Some(detail_req) = browse.session.refresh_selected_detail()
                     {
                         this.spawn_detail(detail_req, cx);
@@ -234,6 +230,7 @@ impl AppState {
                     }
                 }
                 this.refresh(cx);
+                this.load_columns(cx);
                 this.maybe_spawn_live_refresh(cx);
             })
             .ok();
