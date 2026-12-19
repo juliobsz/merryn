@@ -20,10 +20,12 @@
 //! Pages talk to the core only through [`crate::state::AppState`].
 
 pub mod dashboard;
+pub mod environment;
 pub mod history;
 pub mod placeholder;
 pub mod projects;
 pub mod proxy;
+pub mod replay;
 pub mod scope;
 pub mod settings;
 
@@ -232,12 +234,7 @@ pub static PAGES: &[PageMeta] = &[
         Testing,
         Repeat,
         "Edit and resend requests, keeping a send history",
-        placeholder::build,
-        [
-            "Tabs per request with send history",
-            "Replay groups and race-condition sends",
-            "Raw byte-for-byte sending"
-        ]
+        replay::build
     ),
     page!(
         Automate,
@@ -428,11 +425,7 @@ pub static PAGES: &[PageMeta] = &[
         Workspace,
         Variable,
         "Variables for tokens, IDs and other values",
-        placeholder::build,
-        [
-            "Global and project variables",
-            "Use variables in replay and fuzzer"
-        ]
+        environment::build
     ),
     page!(
         Files,
