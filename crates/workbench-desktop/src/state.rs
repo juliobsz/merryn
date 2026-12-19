@@ -235,6 +235,7 @@ impl AppState {
     /// Returns `None` with no open project or while a project or trust job
     /// runs. A handle can go stale after CA creation or regeneration, so
     /// fetch it again when `EngineHandle::is_stopped()` is true.
+    #[allow(dead_code)] // Callers arrive with the tool pages.
     pub fn engine(&mut self) -> Option<workbench_core::EngineHandle> {
         if !self.project_open() {
             return None;
