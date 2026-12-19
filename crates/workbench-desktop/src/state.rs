@@ -35,6 +35,8 @@ pub(crate) mod extras;
 pub(crate) mod filters;
 pub(crate) mod history;
 pub(crate) mod inspect;
+pub(crate) mod intercept;
+pub(crate) mod match_replace;
 pub(crate) mod message;
 pub(crate) mod scope;
 pub(crate) mod send_to;
@@ -116,6 +118,8 @@ pub struct AppState {
     pub(crate) inspect_error: Option<String>,
     pub(crate) inspect_selected: Option<inspect::InspectIndicator>,
     pub(crate) inspect_resolving: bool,
+    pub(crate) intercept: intercept::InterceptState,
+    pub(crate) match_replace: match_replace::MatchReplaceState,
     // --- other tools ------------------------------------------------------
     pub(crate) trust_confirm_regen: bool,
     pub(crate) annotate: annotate::Annotate,
@@ -191,6 +195,8 @@ impl AppState {
             inspect_error: None,
             inspect_selected: None,
             inspect_resolving: false,
+            intercept: intercept::InterceptState::default(),
+            match_replace: match_replace::MatchReplaceState::default(),
             trust_confirm_regen: false,
             annotate: annotate::Annotate::default(),
             export: export::ExportState::default(),

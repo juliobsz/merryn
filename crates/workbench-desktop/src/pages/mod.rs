@@ -24,7 +24,9 @@ pub mod dashboard;
 pub mod decoder;
 pub mod findings;
 pub mod history;
+pub mod intercept;
 pub mod jwt;
+pub mod match_replace;
 #[path = "../state/scanner.rs"]
 pub(crate) mod passive;
 pub mod placeholder;
@@ -181,7 +183,7 @@ pub static PAGES: &[PageMeta] = &[
         Proxy,
         Hand,
         "Pause, edit, forward or drop requests and responses",
-        placeholder::build,
+        intercept::build,
         [
             "Hold requests and responses in a queue",
             "Edit, forward or drop each message",
@@ -216,7 +218,7 @@ pub static PAGES: &[PageMeta] = &[
         Proxy,
         Replace,
         "Rewrite traffic with text, regex or script rules",
-        placeholder::build,
+        match_replace::build,
         [
             "Request, response and WebSocket rules",
             "Literal, regex and script matchers",
