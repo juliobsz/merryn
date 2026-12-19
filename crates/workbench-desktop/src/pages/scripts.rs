@@ -27,6 +27,14 @@ pub fn build(_: PageId, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| ScriptsPage::new(window, cx)).into()
 }
 
+/// A Rhai message without its trailing "(line N, position M)".
+pub(crate) fn short_message(message: &str) -> &str {
+    match message.rfind(" (line ") {
+        Some(i) if message.ends_with(')') => &message[..i],
+        _ => message,
+    }
+}
+
 pub(crate) fn kind_color(kind: ScriptKind) -> ColorName {
     match kind {
         ScriptKind::Filter => ColorName::Sky,
@@ -136,7 +144,7 @@ impl ScriptsPage {
                         diagnostics.push(
                             Diagnostic::new(
                                 Position::new(line, col)..Position::new(line, col + 1),
-                                err.message.clone(),
+                                short_message(&err.message).to_string(),
                             )
                             .with_severity(DiagnosticSeverity::Error)
                             .with_source("rhai"),
@@ -271,7 +279,12 @@ impl ScriptsPage {
             Some(Ok(())) => (theme.success, "Compiles".to_string()),
             Some(Err(err)) if err.line > 0 => (
                 theme.danger,
-                format!("Line {}, column {}: {}", err.line, err.column, err.message),
+                format!(
+                    "Line {}, column {}: {}",
+                    err.line,
+                    err.column,
+                    short_message(&err.message)
+                ),
             ),
             Some(Err(err)) => (theme.danger, err.message.clone()),
             None => (theme.muted_foreground, String::new()),
@@ -379,7 +392,12 @@ impl ScriptsPage {
                 Err(err) => v_flex().flex_1().p_3().gap_2().child(inline_message(
                     MessageKind::Error,
                     if err.line > 0 {
-                        format!("{} failed at line {}: {}", run.script, err.line, err.message)
+                        format!(
+                            "{} failed at line {}: {}",
+                            run.script,
+                            err.line,
+                            short_message(&err.message)
+                        )
                     } else {
                         format!("{} failed: {}", run.script, err.message)
                     },

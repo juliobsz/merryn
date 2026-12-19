@@ -31,6 +31,11 @@ fn field(label: &'static str, input: impl IntoElement, cx: &App) -> Div {
         .child(input)
 }
 
+/// Error text under a field.
+fn field_error(error: Option<String>, cx: &App) -> Option<Div> {
+    error.map(|e| div().text_xs().text_color(cx.theme().danger).child(e))
+}
+
 /// One removable entry of a small list.
 fn entry_row(
     id: impl Into<ElementId>,
@@ -287,10 +292,7 @@ impl ProxyPage {
             .iter()
             .position(|c| *c == choice)
             .unwrap_or(0);
-        let errors: Vec<String> = [host_error, port_error, user_error, bypass_error]
-            .into_iter()
-            .flatten()
-            .collect();
+
         section(
             "Upstream proxy",
             Some("Send every upstream connection (proxied traffic, tunnels and tool sends) through another proxy.".into()),
@@ -317,26 +319,32 @@ impl ProxyPage {
                 h_flex()
                     .w_full()
                     .gap_3()
-                    .child(field("Host", Input::new(&self.up_host).small(), cx))
+                    .items_start()
+                    .child(
+                        field("Host", Input::new(&self.up_host).small(), cx)
+                            .children(field_error(host_error, cx)),
+                    )
                     .child(
                         v_flex()
                             .gap_1()
-                            .w(px(110.))
+                            .w(px(150.))
                             .child(field_label("Port", cx))
-                            .child(Input::new(&self.up_port).small()),
+                            .child(Input::new(&self.up_port).small())
+                            .children(field_error(port_error, cx)),
                     )
-                    .child(field("Username", Input::new(&self.up_user).small(), cx))
+                    .child(
+                        field("Username", Input::new(&self.up_user).small(), cx)
+                            .children(field_error(user_error, cx)),
+                    )
                     .child(field("Password", Input::new(&self.up_pass).small(), cx)),
             )
-            .child(field(
-                "Bypass hosts (comma separated)",
-                Input::new(&self.up_bypass).small(),
-                cx,
-            ))
-            .children(
-                errors
-                    .into_iter()
-                    .map(|e| inline_message(MessageKind::Error, e, cx)),
+            .child(
+                field(
+                    "Bypass hosts (comma separated)",
+                    Input::new(&self.up_bypass).small(),
+                    cx,
+                )
+                .children(field_error(bypass_error, cx)),
             )
             .when(choice == UpstreamChoice::Http, |this| {
                 this.child(inline_message(

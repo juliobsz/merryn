@@ -19,7 +19,7 @@ use workbench_core::automation::workflow::{
 use super::WorkflowsPage;
 use crate::state::automation::workflows::{node_detail, node_title, value_preview};
 
-pub(crate) const NODE_W: f32 = 210.;
+pub(crate) const NODE_W: f32 = 190.;
 const HEADER_H: f32 = 30.;
 const DETAIL_H: f32 = 20.;
 const PORT_H: f32 = 22.;
@@ -160,12 +160,14 @@ impl CanvasState {
         let margin = 48.;
         let zx = (size.width.as_f32() - margin * 2.) / (x1 - x0).max(1.);
         let zy = (size.height.as_f32() - margin * 2.) / (y1 - y0).max(1.);
-        self.zoom = zx.min(zy).clamp(MIN_ZOOM, 1.2);
+        // Stay readable: a wide graph overflows to the right (pan to see it)
+        // rather than shrinking below 60%.
+        self.zoom = zx.min(zy).clamp(0.6, 1.2);
         let w = (x1 - x0) * self.zoom;
         let h = (y1 - y0) * self.zoom;
         self.pan = point(
-            (size.width.as_f32() - w) / 2. - x0 * self.zoom,
-            (size.height.as_f32() - h) / 2. - y0 * self.zoom,
+            ((size.width.as_f32() - w) / 2.).max(margin / 2.) - x0 * self.zoom,
+            ((size.height.as_f32() - h) / 2.).max(margin / 2.) - y0 * self.zoom,
         );
     }
 }
