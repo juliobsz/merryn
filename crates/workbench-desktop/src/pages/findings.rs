@@ -134,21 +134,26 @@ impl TableDelegate for FindingsTable {
             0 => {
                 let id = f.id;
                 let results = self.results.clone();
-                Checkbox::new(("mark-finding", row))
-                    .small()
-                    .checked(results.read(cx).data.marked.contains(&id))
-                    .accessibility_label(format!("Include finding {id} in selection"))
-                    .tooltip("Select for report")
-                    .on_click(move |on, _, cx| {
-                        results.update(cx, |s, cx| {
-                            if *on {
-                                s.data.marked.insert(id);
-                            } else {
-                                s.data.marked.remove(&id);
-                            }
-                            cx.notify();
-                        })
-                    })
+                h_flex()
+                    .h_full()
+                    .items_center()
+                    .child(
+                        Checkbox::new(("mark-finding", row))
+                            .small()
+                            .checked(results.read(cx).data.marked.contains(&id))
+                            .accessibility_label(format!("Include finding {id} in selection"))
+                            .tooltip("Select for report")
+                            .on_click(move |on, _, cx| {
+                                results.update(cx, |s, cx| {
+                                    if *on {
+                                        s.data.marked.insert(id);
+                                    } else {
+                                        s.data.marked.remove(&id);
+                                    }
+                                    cx.notify();
+                                })
+                            }),
+                    )
                     .into_any_element()
             }
             1 => h_flex()
