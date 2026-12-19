@@ -8,10 +8,8 @@
 //! carry private keys) are not exported. On import, blank secrets and the
 //! upstream password keep the current project's values where names match.
 //!
-//! Importing validates every section first, applies proxy settings (the
-//! engine validates them again) before anything else, and restores the
-//! sections already applied if a later one fails, so a failed import leaves
-//! the current configuration as it was.
+//! All project sections are committed in one SQLite transaction. Invalid
+//! proxy settings or an unwritable preferences file abort the transaction.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -190,16 +188,24 @@ fn keep_secrets(mut imported: Environments, current: Option<&Environments>) -> E
     let Some(current) = current else {
         return imported;
     };
-    for (name, env) in imported.global.environments.iter_mut() {
-        let Some(old) = current.global.environments.get(name) else {
-            continue;
-        };
-        for v in env.variables.iter_mut() {
-            if v.secret
-                && v.value.is_empty()
-                && let Some(prev) = old.variables.iter().find(|p| p.name == v.name && p.secret)
-            {
-                v.value = prev.value.clone();
+    let projects = imported
+        .projects
+        .iter_mut()
+        .filter_map(|(id, scope)| Some((scope, current.projects.get(id)?)));
+    for (scope, old_scope) in
+        std::iter::once((&mut imported.global, &current.global)).chain(projects)
+    {
+        for (name, env) in &mut scope.environments {
+            let Some(old) = old_scope.environments.get(name) else {
+                continue;
+            };
+            for v in env.variables.iter_mut() {
+                if v.secret
+                    && v.value.is_empty()
+                    && let Some(prev) = old.variables.iter().find(|p| p.name == v.name && p.secret)
+                {
+                    v.value = prev.value.clone();
+                }
             }
         }
     }
@@ -223,6 +229,7 @@ fn proxy_for_import(mut imported: ProxySettings, current: Option<&ProxySettings>
     imported.client_certificates = current.client_certificates.clone();
     if let (Some(new), Some(old)) = (imported.upstream_proxy.as_mut(), &current.upstream_proxy)
         && new.password.is_none()
+        && new.kind == old.kind
         && new.host == old.host
         && new.port == old.port
         && new.username == old.username
@@ -242,13 +249,19 @@ fn list_diff(old: &[String], new: &[String], noun: &str) -> (String, Vec<String>
     for item in old.iter().filter(|i| !new_set.contains(i)) {
         changes.push(format!("− {item}"));
     }
+    if changes.is_empty() && old != new {
+        changes.push("~ order or repeated entries changed".into());
+    }
     let added = new.iter().filter(|i| !old_set.contains(i)).count();
     let removed = old.len() - old.iter().filter(|i| new_set.contains(i)).count();
     let plural = if new.len() == 1 { "" } else { "s" };
     let summary = if changes.is_empty() {
         format!("{} {noun}{plural}, unchanged", new.len())
     } else {
-        format!("{} {noun}{plural}: {added} added, {removed} removed", new.len())
+        format!(
+            "{} {noun}{plural}: {added} added, {removed} removed",
+            new.len()
+        )
     };
     (summary, changes)
 }
@@ -280,6 +293,10 @@ fn named_diff<T: PartialEq>(
             changes.push(format!("− {name}"));
         }
     }
+    if changes.is_empty() && old != new {
+        changes.push("~ execution order changed".into());
+        changed += 1;
+    }
     let plural = if new.len() == 1 { "" } else { "s" };
     let summary = if changes.is_empty() {
         format!("{} {noun}{plural}, unchanged", new.len())
@@ -305,6 +322,15 @@ fn proxy_lines(s: &ProxySettings) -> Vec<String> {
             )
         })
         .collect();
+    for listener in &s.listeners {
+        if listener.allow_remote {
+            lines.push(format!("remote access on {}", listener.bind));
+        }
+        lines.push(format!(
+            "TLS port {} on {}",
+            listener.invisible_tls_port, listener.bind
+        ));
+    }
     lines.extend(s.pass_through.iter().map(|p| format!("pass-through {p}")));
     lines.extend(
         s.dns_overrides
@@ -312,12 +338,20 @@ fn proxy_lines(s: &ProxySettings) -> Vec<String> {
             .map(|d| format!("DNS {} → {}", d.host, d.address)),
     );
     if let Some(p) = &s.upstream_proxy {
+        lines.push(format!(
+            "proxy user {}",
+            p.username.as_deref().unwrap_or("(none)")
+        ));
+        lines.extend(p.bypass.iter().map(|h| format!("bypass {h}")));
         lines.push(format!("upstream {:?} {}:{}", p.kind, p.host, p.port).to_lowercase());
     }
     lines.push(format!(
         "TLS interception {}",
         if s.tls.intercept { "on" } else { "off" }
     ));
+    if s.tls.trust_native_roots {
+        lines.push("trust system roots".into());
+    }
     if s.tls.ignore_upstream_errors {
         lines.push("ignore upstream TLS errors".into());
     }
@@ -332,11 +366,19 @@ fn diff(section: Section, profile: &Profile, current: &Current) -> Option<Sectio
         Section::Proxy => {
             let new = profile.proxy.as_ref()?;
             let old = current.proxy.as_ref();
-            let (_, changes) = list_diff(
+            let (_, mut changes) = list_diff(
                 &old.map(proxy_lines).unwrap_or_default(),
                 &proxy_lines(new),
                 "line",
             );
+            if let Some(old) = old {
+                if old.tls.extra_roots_pem != new.tls.extra_roots_pem {
+                    changes.push("~ trusted root certificates".into());
+                }
+                if changes.is_empty() && proxy_for_export(old.clone()) != *new {
+                    changes.push("~ proxy options".into());
+                }
+            }
             let summary = format!(
                 "{} listener{}, {} pass-through host{}, {} DNS override{}{}",
                 new.listeners.len(),
@@ -344,8 +386,16 @@ fn diff(section: Section, profile: &Profile, current: &Current) -> Option<Sectio
                 new.pass_through.len(),
                 if new.pass_through.len() == 1 { "" } else { "s" },
                 new.dns_overrides.len(),
-                if new.dns_overrides.len() == 1 { "" } else { "s" },
-                if changes.is_empty() { ", unchanged" } else { "" }
+                if new.dns_overrides.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                if changes.is_empty() {
+                    ", unchanged"
+                } else {
+                    ""
+                }
             );
             (summary, changes, old.is_some())
         }
@@ -365,15 +415,14 @@ fn diff(section: Section, profile: &Profile, current: &Current) -> Option<Sectio
             let items = |set: &RuleSet| -> Vec<(String, String)> {
                 set.rules
                     .iter()
-                    .map(|r| {
-                        (
-                            r.name.clone(),
-                            serde_json::to_string(r).unwrap_or_default(),
-                        )
-                    })
+                    .map(|r| (r.name.clone(), serde_json::to_string(r).unwrap_or_default()))
                     .collect()
             };
-            let old = current.match_replace.as_ref().map(items).unwrap_or_default();
+            let old = current
+                .match_replace
+                .as_ref()
+                .map(items)
+                .unwrap_or_default();
             let (summary, changes) = named_diff(&old, &items(new), "rule");
             (summary, changes, current.match_replace.is_some())
         }
@@ -405,7 +454,21 @@ fn diff(section: Section, profile: &Profile, current: &Current) -> Option<Sectio
                     .collect()
             };
             let old = current.environments.as_ref().map(items).unwrap_or_default();
-            let (mut summary, changes) = named_diff(&old, &items(new), "environment");
+            let (mut summary, mut changes) = named_diff(&old, &items(new), "environment");
+            if let Some(previous) = &current.environments {
+                if previous.global.active != new.global.active {
+                    changes.push(format!(
+                        "~ active environment → {}",
+                        new.global.active.as_deref().unwrap_or("none")
+                    ));
+                }
+                if without_secrets(previous.clone()).projects != new.projects {
+                    changes.push("~ project environment overrides".into());
+                }
+                if !changes.is_empty() {
+                    summary = summary.replace(", unchanged", "");
+                }
+            }
             let secrets = new
                 .global
                 .environments
@@ -480,7 +543,11 @@ fn diff(section: Section, profile: &Profile, current: &Current) -> Option<Sectio
                 "{} custom shortcut{}{}",
                 new.len(),
                 if new.len() == 1 { "" } else { "s" },
-                if changes.is_empty() { ", unchanged" } else { "" }
+                if changes.is_empty() {
+                    ", unchanged"
+                } else {
+                    ""
+                }
             );
             (summary, changes, true)
         }
@@ -526,8 +593,10 @@ pub(crate) fn parse(text: &str) -> Result<Profile, String> {
             "Profile version {version} is not supported (this app reads version {PROFILE_VERSION})."
         ));
     }
-    let profile: Profile =
+    let mut profile: Profile =
         serde_json::from_value(value).map_err(|e| format!("Invalid profile: {e}"))?;
+    profile.environments = profile.environments.map(without_secrets);
+    profile.proxy = profile.proxy.map(proxy_for_export);
     validate(&profile)?;
     Ok(profile)
 }
@@ -535,16 +604,33 @@ pub(crate) fn parse(text: &str) -> Result<Profile, String> {
 /// Everything that can be checked without applying.
 fn validate(p: &Profile) -> Result<(), String> {
     if let Some(scope) = &p.scope {
+        let mut seen = BTreeSet::new();
         for e in scope {
-            parse_kind(&e.kind).ok_or_else(|| format!("Scope rule kind {:?} is invalid.", e.kind))?;
-            ScopePattern::parse(&e.pattern)
+            parse_kind(&e.kind)
+                .ok_or_else(|| format!("Scope rule kind {:?} is invalid.", e.kind))?;
+            let pattern = ScopePattern::parse(&e.pattern)
                 .map_err(|err| format!("Scope pattern {:?}: {err}", e.pattern))?;
+            if !seen.insert(pattern.to_string()) {
+                return Err(format!("Duplicate scope rule {pattern}."));
+            }
         }
     }
     if let Some(rules) = &p.match_replace {
         rules
             .validate()
             .map_err(|e| format!("Match & replace: {e}"))?;
+    }
+    if let Some(scripts) = &p.scripts {
+        for script in &scripts.scripts {
+            workbench_core::automation::script::validate(&script.source)
+                .map_err(|e| format!("Script {}: {e}", script.name))?;
+        }
+    }
+    if let Some(a) = &p.appearance
+        && !a.family.is_empty()
+        && crate::shell::theme::family(&a.family).id != a.family
+    {
+        return Err(format!("Unknown theme {:?}.", a.family));
     }
     if let Some(a) = &p.appearance
         && let Some(accent) = &a.accent
@@ -553,23 +639,24 @@ fn validate(p: &Profile) -> Result<(), String> {
         return Err(format!("Accent color {accent:?} is invalid."));
     }
     if let Some(shortcuts) = &p.shortcuts {
+        let mut used = BTreeSet::new();
+        for (_, keys, _) in crate::shell::keymap::effective(shortcuts) {
+            for key in keys {
+                let key = gpui_kit::Keystroke::parse_with_os(&key, host_os())
+                    .map_err(|_| format!("Invalid shortcut {key:?}."))?
+                    .unparse(host_os());
+                if !used.insert(key.clone()) {
+                    return Err(format!("Conflicting shortcut {key:?}."));
+                }
+            }
+        }
         let known: BTreeSet<String> = crate::shell::keymap::commands()
             .into_iter()
             .map(|c| c.id.to_string())
             .collect();
-        for (id, keys) in shortcuts {
+        for id in shortcuts.keys() {
             if !known.contains(id) && !id.starts_with("plugin.") {
                 return Err(format!("Unknown shortcut command {id:?}."));
-            }
-            for k in keys {
-                if k.split_whitespace().next().is_none()
-                    || k.split_whitespace().any(|s| {
-                        gpui_kit::Keystroke::parse_with_os(s, host_os())
-                            .is_err()
-                    })
-                {
-                    return Err(format!("Shortcut {k:?} for {id} is invalid."));
-                }
             }
         }
     }
@@ -577,6 +664,48 @@ fn validate(p: &Profile) -> Result<(), String> {
 }
 
 impl AppState {
+    pub(crate) fn pick_profile(&mut self, import: bool, cx: &mut Context<Self>) {
+        if self.profiles.picker_open {
+            return;
+        }
+        self.profiles.picker_open = true;
+        cx.notify();
+        let epoch = self.project_epoch;
+        let open = import.then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Preview profile".into()),
+            })
+        });
+        let save = (!import)
+            .then(|| cx.prompt_for_new_path(&self.dialog_directory(), Some("profile.json")));
+        cx.spawn(async move |this, cx| {
+            let choice = if let Some(open) = open {
+                open.await
+                    .ok()
+                    .map(|r| r.map(|paths| paths.and_then(|p| p.into_iter().next())))
+            } else {
+                save.unwrap().await.ok()
+            };
+            let _ = this.update(cx, |s, cx| {
+                if s.project_epoch != epoch {
+                    return;
+                }
+                s.profiles.picker_open = false;
+                match choice {
+                    Some(Ok(Some(path))) if import => s.preview_profile_import(&path, cx),
+                    Some(Ok(Some(path))) => s.export_profile_to(&path, cx),
+                    Some(Err(e)) => s.profiles.error = Some(e.to_string()),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn current_config(&mut self) -> Current {
         self.flush_environments();
         let data = &self.settings.data;
@@ -598,21 +727,15 @@ impl AppState {
                 })
                 .collect()
         });
-        let get = |collection: &str, id: &str| -> Option<Option<serde_json::Value>> {
-            store.as_ref()?.get::<serde_json::Value>(collection, id).ok()
-        };
-        let match_replace = get(RULES_COLLECTION, RULES_DOCUMENT)
-            .map(|v| v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default());
-        let scripts = get(
-            super::automation::scripts::COLLECTION,
-            super::automation::scripts::DOCUMENT,
-        )
-        .map(|v| v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default());
-        let environments = get(
-            super::environment::COLLECTION,
-            super::environment::DOCUMENT,
-        )
-        .map(|v| v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default());
+        let match_replace = store
+            .as_ref()
+            .and_then(|store| store.get::<RuleSet>(RULES_COLLECTION, RULES_DOCUMENT).ok())
+            .map(Option::unwrap_or_default);
+        // Include unsaved edits even during the script editor's debounce interval.
+        let scripts = store
+            .as_ref()
+            .map(|_| self.automation.scripts.store.clone());
+        let environments = store.as_ref().map(|_| self.environment.envs.clone());
         Current {
             proxy,
             scope,
@@ -726,17 +849,13 @@ impl AppState {
         let before = self.current_config();
         match self.apply_sections(&plan, &before, cx) {
             Ok(applied) => {
-                if plan.include.contains(&Section::Appearance)
-                    || plan.include.contains(&Section::Shortcuts)
-                {
-                    self.settings.save();
-                }
                 let data = self.settings.data.clone();
-                let _ = window;
-                cx.defer(move |cx| {
-                    crate::shell::theme::apply_settings(&data, None, cx);
+                if plan.include.contains(&Section::Appearance) {
+                    crate::shell::theme::apply_settings(&data, window, cx);
+                }
+                if plan.include.contains(&Section::Shortcuts) {
                     crate::shell::keymap::apply(&data.shortcuts, cx);
-                });
+                }
                 self.profiles.error = None;
                 self.toast(
                     ToastLevel::Success,
@@ -756,9 +875,7 @@ impl AppState {
                 );
             }
             Err(err) => {
-                self.profiles.error = Some(format!(
-                    "Import failed, nothing was changed: {err}"
-                ));
+                self.profiles.error = Some(format!("Import failed: {err}"));
                 self.profiles.plan = Some(plan);
                 self.toast(ToastLevel::Error, "The profile was not imported.", cx);
             }
@@ -772,188 +889,164 @@ impl AppState {
         before: &Current,
         cx: &mut Context<Self>,
     ) -> Result<Vec<&'static str>, String> {
+        use workbench_core::engine::{SETTINGS_COLLECTION, SETTINGS_DOCUMENT};
         let p = &plan.profile;
-        let on = |s: Section| plan.include.contains(&s);
-        let mut applied: Vec<Section> = Vec::new();
-        let result = (|| -> Result<(), String> {
-            if on(Section::Proxy)
-                && let Some(proxy) = &p.proxy
-            {
-                let engine = self.engine().ok_or("Open a project first.")?;
-                let settings = proxy_for_import(proxy.clone(), before.proxy.as_ref());
-                engine
-                    .set_settings(settings)
-                    .map_err(|e| format!("Proxy settings: {e}"))?;
-                applied.push(Section::Proxy);
+        let on = |s| plan.include.contains(&s);
+        for section in &plan.include {
+            let previous = plan.diffs.iter().find(|d| d.section == *section);
+            if previous != diff(*section, p, before).as_ref() {
+                return Err("Settings have changed since preview. Open the file again to review the changes.".into());
             }
-            if on(Section::Scope)
-                && let Some(scope) = &p.scope
-            {
-                applied.push(Section::Scope);
-                self.replace_scope(scope)?;
-            }
-            if on(Section::MatchReplace)
-                && let Some(rules) = &p.match_replace
-            {
-                applied.push(Section::MatchReplace);
-                self.replace_match_rules(rules.clone())?;
-            }
-            let store = self.core.tool_store().ok();
-            if on(Section::Scripts)
-                && let Some(scripts) = &p.scripts
-            {
-                applied.push(Section::Scripts);
-                store
-                    .as_ref()
-                    .ok_or("Open a project first.")?
-                    .put(
-                        super::automation::scripts::COLLECTION,
-                        super::automation::scripts::DOCUMENT,
-                        scripts,
-                    )
-                    .map_err(|e| format!("Scripts: {e}"))?;
-            }
-            if on(Section::Environments)
-                && let Some(envs) = &p.environments
-            {
-                applied.push(Section::Environments);
-                let envs = keep_secrets(envs.clone(), before.environments.as_ref());
-                store
-                    .as_ref()
-                    .ok_or("Open a project first.")?
-                    .put(
-                        super::environment::COLLECTION,
-                        super::environment::DOCUMENT,
-                        &envs,
-                    )
-                    .map_err(|e| format!("Environments: {e}"))?;
-            }
-            if on(Section::Appearance)
-                && let Some(a) = &p.appearance
-            {
-                applied.push(Section::Appearance);
-                let data = &mut self.settings.data;
-                data.theme = a.mode;
-                data.theme_family = a.family.clone();
-                data.accent = a.accent.as_deref().and_then(crate::shell::theme::parse_accent);
-            }
-            if on(Section::Shortcuts)
-                && let Some(shortcuts) = &p.shortcuts
-            {
-                applied.push(Section::Shortcuts);
-                self.settings.data.shortcuts = shortcuts.clone();
+        }
+        let mut next = self.settings.clone();
+        if let Some(a) = p.appearance.as_ref().filter(|_| on(Section::Appearance)) {
+            next.data.theme = a.mode;
+            next.data.theme_family = a.family.clone();
+            next.data.accent = a
+                .accent
+                .as_deref()
+                .and_then(crate::shell::theme::parse_accent);
+        }
+        if let Some(keys) = p.shortcuts.as_ref().filter(|_| on(Section::Shortcuts)) {
+            next.data.shortcuts = keys.clone();
+        }
+        let update_app = next.data != self.settings.data;
+        let save_app = || -> Result<(), String> {
+            if update_app {
+                next.try_save().map_err(|e| format!("Settings: {e}"))?;
             }
             Ok(())
-        })();
-        if let Err(err) = result {
-            self.restore(&applied, before);
-            self.reload_imported(&applied, cx);
-            return Err(err);
-        }
-        self.reload_imported(&applied, cx);
-        Ok(applied.iter().map(|s| s.label()).collect())
-    }
-
-    /// Puts `sections` back as they were in `before` (best effort).
-    fn restore(&mut self, sections: &[Section], before: &Current) {
-        let store = self.core.tool_store().ok();
-        for section in sections {
-            match section {
-                Section::Proxy => {
-                    if let (Some(engine), Some(proxy)) = (self.engine(), &before.proxy) {
-                        let _ = engine.set_settings(proxy.clone());
-                    }
-                }
-                Section::Scope => {
-                    if let Some(scope) = &before.scope {
-                        let _ = self.replace_scope(scope);
-                    }
-                }
-                Section::MatchReplace => {
-                    if let Some(rules) = &before.match_replace {
-                        let _ = self.replace_match_rules(rules.clone());
-                    }
-                }
-                Section::Scripts => {
-                    if let (Some(store), Some(scripts)) = (&store, &before.scripts) {
-                        let _ = store.put(
-                            super::automation::scripts::COLLECTION,
-                            super::automation::scripts::DOCUMENT,
-                            scripts,
-                        );
-                    }
-                }
-                Section::Environments => {
-                    if let (Some(store), Some(envs)) = (&store, &before.environments) {
-                        let _ = store.put(
-                            super::environment::COLLECTION,
-                            super::environment::DOCUMENT,
-                            envs,
-                        );
-                    }
-                }
-                Section::Appearance => {
-                    let data = &mut self.settings.data;
-                    data.theme = before.appearance.mode;
-                    data.theme_family = before.appearance.family.clone();
-                    data.accent = before.appearance.accent.clone();
-                }
-                Section::Shortcuts => self.settings.data.shortcuts = before.shortcuts.clone(),
+        };
+        if plan.include.iter().any(|s| s.project()) {
+            let engine = self.engine().ok_or("Open a project first.")?;
+            let proxy = p
+                .proxy
+                .clone()
+                .filter(|_| on(Section::Proxy))
+                .map(|new| proxy_for_import(new, before.proxy.as_ref()));
+            let rules = p
+                .match_replace
+                .as_ref()
+                .filter(|_| on(Section::MatchReplace));
+            let scope = p
+                .scope
+                .as_ref()
+                .filter(|_| on(Section::Scope))
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .map(|e| {
+                            let kind = parse_kind(&e.kind).ok_or("Invalid scope kind")?;
+                            let pattern =
+                                ScopePattern::parse(&e.pattern).map_err(|err| err.to_string())?;
+                            Ok((kind, pattern))
+                        })
+                        .collect::<Result<Vec<_>, String>>()
+                })
+                .transpose()?;
+            let mut docs = Vec::new();
+            if let Some(proxy) = &proxy {
+                docs.push((
+                    SETTINGS_COLLECTION,
+                    SETTINGS_DOCUMENT,
+                    serde_json::to_value(proxy).map_err(|e| e.to_string())?,
+                ));
             }
-        }
-    }
-
-    /// Re-reads the pages' state for the imported sections.
-    fn reload_imported(&mut self, sections: &[Section], cx: &mut Context<Self>) {
-        for section in sections {
-            match section {
-                Section::Proxy => self.load_proxy_settings(),
-                Section::Scope => self.load_scope_rules(),
-                Section::MatchReplace => {}
-                Section::Scripts => {
-                    self.load_scripts();
-                    self.sync_automation_hook();
-                }
-                Section::Environments => self.load_environments(),
-                Section::Appearance | Section::Shortcuts => {}
+            if let Some(rules) = rules {
+                docs.push((
+                    RULES_COLLECTION,
+                    RULES_DOCUMENT,
+                    serde_json::to_value(rules).map_err(|e| e.to_string())?,
+                ));
             }
+            if let Some(scripts) = p.scripts.as_ref().filter(|_| on(Section::Scripts)) {
+                docs.push((
+                    super::automation::scripts::COLLECTION,
+                    super::automation::scripts::DOCUMENT,
+                    serde_json::to_value(scripts).map_err(|e| e.to_string())?,
+                ));
+            }
+            if let Some(envs) = p
+                .environments
+                .as_ref()
+                .filter(|_| on(Section::Environments))
+            {
+                let envs = keep_secrets(envs.clone(), before.environments.as_ref());
+                docs.push((
+                    super::environment::COLLECTION,
+                    super::environment::DOCUMENT,
+                    serde_json::to_value(envs).map_err(|e| e.to_string())?,
+                ));
+            }
+            let hook = if rules.is_some() {
+                Some(
+                    self.ensure_match_replace()
+                        .ok_or("Match & replace is unavailable.")?,
+                )
+            } else {
+                None
+            };
+            let mut proxy_applied = false;
+            let mut rules_applied = false;
+            let mut app_saved = false;
+            let result = engine.tool_store().write_profile(
+                engine.project_id(),
+                &docs,
+                scope.as_deref(),
+                || {
+                    if let Some(proxy) = proxy {
+                        engine
+                            .apply_settings(proxy)
+                            .map_err(|e| format!("Proxy settings: {e}"))?;
+                        proxy_applied = true;
+                    }
+                    if let (Some(hook), Some(rules)) = (&hook, rules) {
+                        hook.replace(rules.clone()).map_err(|e| e.to_string())?;
+                        rules_applied = true;
+                    }
+                    save_app()?;
+                    app_saved = update_app;
+                    Ok(())
+                },
+            );
+            if let Err(err) = result {
+                if proxy_applied && let Some(old) = before.proxy.clone() {
+                    let _ = engine.apply_settings(old);
+                }
+                if rules_applied
+                    && let (Some(hook), Some(old)) = (hook, before.match_replace.clone())
+                {
+                    let _ = hook.replace(old);
+                }
+                if app_saved {
+                    self.settings
+                        .try_save()
+                        .map_err(|e| format!("{err}. Could not restore preferences: {e}"))?;
+                }
+                return Err(err);
+            }
+            if let Some(rules) = rules {
+                self.match_replace.set = rules.clone();
+            }
+            if on(Section::Proxy) {
+                self.load_proxy_settings();
+            }
+            if on(Section::Scope) {
+                self.load_scope_rules();
+            }
+            if on(Section::Scripts) {
+                self.load_scripts();
+                self.sync_automation_hook();
+            }
+            if on(Section::Environments) {
+                self.load_environments();
+            }
+            self.refresh(cx);
+        } else {
+            save_app()?;
         }
-        self.refresh(cx);
-    }
-
-    /// Replaces the project's scope rules with `entries`.
-    fn replace_scope(&mut self, entries: &[ScopeEntry]) -> Result<(), String> {
-        let project = self
-            .core
-            .project_info()
-            .map(|i| i.id.clone())
-            .ok_or("Open a project first.")?;
-        let existing = self.core.scope_rules().map_err(|e| e.to_string())?;
-        for rule in existing.rules() {
-            self.core
-                .remove_scope_rule(&project, rule.id)
-                .map_err(|e| format!("Scope: {e}"))?;
-        }
-        for e in entries {
-            let kind = parse_kind(&e.kind).ok_or("invalid scope kind")?;
-            self.core
-                .add_scope_rule(&project, kind, &e.pattern)
-                .map_err(|err| format!("Scope rule {}: {err}", e.pattern))?;
-        }
-        Ok(())
-    }
-
-    fn replace_match_rules(&mut self, rules: RuleSet) -> Result<(), String> {
-        let engine = self.engine().ok_or("Open a project first.")?;
-        let hook = self
-            .ensure_match_replace()
-            .ok_or("Match & replace is not available.")?;
-        hook.replace(rules.clone())
-            .map_err(|e| format!("Match & replace: {e}"))?;
-        hook.save(&engine.tool_store())
-            .map_err(|e| format!("Match & replace: {e}"))?;
-        self.match_replace.set = rules;
-        Ok(())
+        self.settings = next;
+        Ok(plan.include.iter().map(|s| s.label()).collect())
     }
 }
 

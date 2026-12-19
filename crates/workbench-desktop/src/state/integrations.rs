@@ -4,15 +4,14 @@
 //! The server binds a loopback address only (`SettingsData::api.bind`),
 //! authenticates every request with a bearer token kept in the OS
 //! credential store, and applies the assistant's tool permissions to MCP
-//! tool calls. It stops when the project closes. Regenerating the token
-//! restarts a running server so the old token stops working at once.
+//! tool calls. It stops when the project closes. A watch channel rotates
+//! the token for all requests, including on existing connections.
 
 use std::net::SocketAddr;
 
 use gpui_kit::*;
 use serde_json::json;
-use tokio::sync::oneshot;
-use workbench_core::assistant::Tools;
+use tokio::sync::{oneshot, watch};
 
 use super::{AppState, ToastLevel};
 
@@ -24,6 +23,7 @@ pub(crate) struct RunningApi {
     pub(crate) addr: SocketAddr,
     /// Dropping the sender stops the server.
     _stop: oneshot::Sender<()>,
+    token: watch::Sender<String>,
 }
 
 #[derive(Default)]
@@ -66,19 +66,21 @@ pub(crate) const MASKED_TOKEN: &str = "•••••••••••••�
 impl AppState {
     /// Stops the server (a project job is starting).
     pub(crate) fn reset_integrations(&mut self) {
-        self.integrations.running = None;
-        self.integrations.starting = false;
-        self.integrations.revealed_token = None;
+        self.integrations = Default::default();
     }
 
     /// The bearer token, created on first use.
     pub(crate) fn api_token(&mut self) -> Result<String, String> {
         let store = self.core.credential_store().clone();
-        if let Ok(token) = store.get(TOKEN_REFERENCE)
-            && let Ok(token) = String::from_utf8(token.to_vec())
-            && !token.is_empty()
-        {
-            return Ok(token);
+        match store.get(TOKEN_REFERENCE) {
+            Ok(token) => {
+                return String::from_utf8(token.to_vec())
+                    .ok()
+                    .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(|| "Invalid stored token. Regenerate it to continue.".into());
+            }
+            Err(e) if e.kind == workbench_core::CredentialStoreErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not read the API token: {e}")),
         }
         let token = workbench_server::new_token();
         store
@@ -117,10 +119,10 @@ impl AppState {
             Ok(token) => token,
             Err(err) => return self.api_failed(err, cx),
         };
-        let tools = Tools::new(
-            engine.clone(),
-            super::assistant::policy(&self.settings.data.assistant.permissions),
-        );
+        let Some(tools) = self.assistant_tools() else {
+            return self.api_failed("The project tools are unavailable.".into(), cx);
+        };
+        let (token_tx, token) = watch::channel(token);
         self.integrations.starting = true;
         self.integrations.error = None;
         cx.notify();
@@ -139,7 +141,8 @@ impl AppState {
                 let _ = stop_rx.await;
                 Ok(())
             };
-            let _ = workbench_server::api::serve(socket, engine, tools, token, false, shutdown).await;
+            let _ =
+                workbench_server::api::serve(socket, engine, tools, token, false, shutdown).await;
         });
         let epoch = self.project_epoch;
         cx.spawn(async move |this, cx| {
@@ -147,15 +150,16 @@ impl AppState {
                 .await
                 .unwrap_or_else(|_| Err("The server stopped while starting.".into()));
             this.update(cx, |this, cx| {
-                this.integrations.starting = false;
                 if this.project_epoch != epoch {
                     return;
                 }
+                this.integrations.starting = false;
                 match ready {
                     Ok(addr) => {
                         this.integrations.running = Some(RunningApi {
                             addr,
                             _stop: stop_tx,
+                            token: token_tx,
                         });
                         this.toast(
                             ToastLevel::Success,
@@ -184,7 +188,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// Replaces the token; a running server restarts with the new one.
+    /// Replaces the token without releasing the listening socket.
     pub fn regenerate_api_token(&mut self, cx: &mut Context<Self>) {
         let token = workbench_server::new_token();
         if let Err(err) = self
@@ -194,18 +198,19 @@ impl AppState {
         {
             return self.api_failed(format!("Could not store the API token: {err}"), cx);
         }
+        if let Some(api) = &self.integrations.running {
+            api.token.send_replace(token.clone());
+        }
         if self.integrations.revealed_token.is_some() {
             self.integrations.revealed_token = Some(token);
         }
-        let restart = self.integrations.running.take().is_some();
+        self.integrations.error = None;
         self.toast(
             ToastLevel::Success,
             "New API token created. The previous token no longer works.",
             cx,
         );
-        if restart {
-            self.start_api(cx);
-        }
+
         cx.notify();
     }
 

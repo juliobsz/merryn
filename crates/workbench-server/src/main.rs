@@ -150,7 +150,15 @@ async fn serve(args: Args, engine: EngineHandle) -> Result<()> {
         socket.local_addr()?,
         path.display()
     );
-    api::serve(socket, engine, tools, secret, args.remote, shutdown()).await
+    api::serve(
+        socket,
+        engine,
+        tools,
+        tokio::sync::watch::channel(secret).1,
+        args.remote,
+        shutdown(),
+    )
+    .await
 }
 
 fn main() -> Result<()> {

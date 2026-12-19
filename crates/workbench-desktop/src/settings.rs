@@ -172,18 +172,21 @@ impl Settings {
 
     /// Writes the settings, ignoring failures (preferences are best effort).
     pub fn save(&self) {
+        let _ = self.try_save();
+    }
+
+    /// Profile imports need to abort if preferences cannot be persisted.
+    pub(crate) fn try_save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else {
-            return;
+            return Ok(());
         };
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)?;
         }
-        if let Ok(json) = serde_json::to_vec_pretty(&self.data) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
-        }
+        let json = serde_json::to_vec_pretty(&self.data)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(tmp, path)
     }
 
     /// Moves `path` to the front of the recent projects.
