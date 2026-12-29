@@ -68,6 +68,7 @@ impl AppState {
             .map(|engine| Arc::new(engine) as Arc<dyn RequestSender>)
     }
 
+    #[cfg(not(test))]
     fn watch_tasks(&mut self, cx: &mut Context<Self>) {
         if self.tasks.watcher.is_some() {
             return;
@@ -79,6 +80,31 @@ impl AppState {
                     break;
                 }
                 cx.background_executor().timer(REFRESH).await;
+            }
+        }));
+    }
+
+    /// Under the single-threaded test scheduler, a task worker on the Tokio
+    /// runtime must not wake a foreground task, so poll the registry version
+    /// with a GPUI timer instead of awaiting the watch channel.
+    #[cfg(test)]
+    fn watch_tasks(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.watcher.is_some() {
+            return;
+        }
+        let mut changes = self.tasks.registry.subscribe();
+        self.tasks.watcher = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH).await;
+                match changes.has_changed() {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(_) => break,
+                }
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                let _ = changes.borrow_and_update();
             }
         }));
     }
