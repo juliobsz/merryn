@@ -9,8 +9,8 @@ use std::sync::Arc;
 use gpui_kit::*;
 use workbench_core::EngineHandle;
 use workbench_core::rules::{
-    Matcher, RULES_COLLECTION, RULES_DOCUMENT, Rule, RuleActivity, RuleOperation, RulePart,
-    RuleSet, RuleSetHook, ValidationError,
+    self, Matcher, PreviewResult, RULES_COLLECTION, RULES_DOCUMENT, Rule, RuleActivity,
+    RuleOperation, RulePart, RuleSet, RuleSetHook, ValidationError,
 };
 
 use super::AppState;
@@ -159,7 +159,18 @@ impl AppState {
                 self.match_replace.set.rules.push(preset);
             }
         }
+        // Shows a rule in the editor if there was none.
+        self.match_replace.select(self.match_replace.selected);
         self.persist_match_rules(cx);
+    }
+
+    /// What the enabled rules do to a sample message.
+    pub(crate) fn preview_match_rules(
+        &self,
+        sample: &str,
+    ) -> Result<PreviewResult, ValidationError> {
+        let scope = self.active_scope_rules().cloned().unwrap_or_default();
+        rules::preview(&self.match_replace.set, sample.as_bytes(), &scope)
     }
 
     fn persist_match_rules(&mut self, cx: &mut Context<Self>) {

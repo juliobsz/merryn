@@ -46,6 +46,9 @@ pub struct Progress {
     pub total: usize,
     pub scanned: usize,
     pub body_bytes: u64,
+    /// Compressed bodies searched only up to the decoding limit or the point
+    /// where they stop decoding.
+    pub cut_bodies: usize,
     pub hits: u64,
 }
 
@@ -197,7 +200,13 @@ impl Scan<'_> {
         };
         self.progress.body_bytes += body.committed_len;
         self.update()?;
-        self.matches(id, side, Part::Body, &text.bytes, Window::default())?;
+        self.progress.cut_bodies += usize::from(!text.complete);
+        // The end of a cut body is not where the text ends.
+        let window = Window {
+            boundary: (!text.complete).then_some(u64::MAX),
+            ..Window::default()
+        };
+        self.matches(id, side, Part::Body, &text.bytes, window)?;
         Ok(true)
     }
 

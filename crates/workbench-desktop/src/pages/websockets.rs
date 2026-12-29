@@ -22,21 +22,44 @@ pub fn build(_: PageId, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| WebSocketsPage::new(window, cx)).into()
 }
 
+/// Bytes of a binary payload shown as hex.
+const HEX_SHOWN: usize = 64 * 1024;
+
+fn hex(payload: &[u8]) -> String {
+    let bytes: Vec<_> = payload.iter().map(|b| format!("{b:02x}")).collect();
+    bytes.join(" ")
+}
+
 /// UTF-8 text as is, other payloads as spaced hex.
 fn payload_text(payload: &[u8]) -> String {
     match std::str::from_utf8(payload) {
         Ok(text) => text.to_string(),
-        Err(_) => payload
-            .iter()
-            .take(64 * 1024)
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(" "),
+        Err(_) => {
+            let shown = payload.len().min(HEX_SHOWN);
+            let mut text = hex(&payload[..shown]);
+            if shown < payload.len() {
+                text.push_str(&format!(
+                    "\n\n--- {} of {} bytes shown ---",
+                    shown,
+                    payload.len()
+                ));
+            }
+            text
+        }
     }
 }
 
 fn one_line(payload: &[u8]) -> String {
-    payload_text(&payload[..payload.len().min(400)]).replace(['\n', '\r'], " ")
+    let start = &payload[..payload.len().min(400)];
+    let text = match std::str::from_utf8(start) {
+        Ok(text) => text.to_string(),
+        // The cut may fall inside a character.
+        Err(e) if e.error_len().is_none() && start.len() < payload.len() => {
+            String::from_utf8_lossy(&start[..e.valid_up_to()]).into_owned()
+        }
+        Err(_) => hex(start),
+    };
+    text.replace(['\n', '\r'], " ")
 }
 
 #[cfg(not(test))]
@@ -588,5 +611,20 @@ impl Render for WebSocketsPage {
                     .items_start()
                     .children([connections.into_any_element(), detail.into_any_element()]),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HEX_SHOWN, one_line, payload_text};
+
+    #[test]
+    fn previews_cut_text_between_characters_and_say_what_hex_omits() {
+        let text = format!("{}é tail", "a".repeat(399));
+        assert_eq!(one_line(text.as_bytes()), "a".repeat(399));
+        assert_eq!(one_line(b"\x68\xc3"), "68 c3");
+        assert_eq!(payload_text(b"\xff\x00"), "ff 00");
+        let long = payload_text(&vec![0xff; HEX_SHOWN + 1]);
+        assert!(long.ends_with("--- 65536 of 65537 bytes shown ---"));
     }
 }

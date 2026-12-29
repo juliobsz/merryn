@@ -14,7 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use workbench_core::rules::{self, Matcher, Rule, RuleOperation, RulePart, RuleSet};
+use workbench_core::ScopeRules;
+use workbench_core::rules::{Matcher, Rule, RuleOperation, RulePart, RuleSet};
 
 use super::PageId;
 use crate::state::AppState;
@@ -100,8 +101,8 @@ pub struct MatchReplacePage {
     pub(crate) sample: Entity<EditorState>,
     pub(crate) result: Entity<EditorState>,
     sample_response: bool,
-    /// Rules and sample the preview shows, and its outcome.
-    previewed: Option<(RuleSet, String)>,
+    /// Rules, scope and sample the preview shows, and its outcome.
+    previewed: Option<(RuleSet, ScopeRules, String)>,
     preview: Result<usize, String>,
     seen_revision: Option<u64>,
     _subscriptions: Vec<Subscription>,
@@ -378,15 +379,16 @@ impl MatchReplacePage {
     }
 
     fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let set = self.state.read(cx).match_replace.set.clone();
+        let state = self.state.read(cx);
+        let set = state.match_replace.set.clone();
+        let scope = state.active_scope_rules().cloned().unwrap_or_default();
         let sample = self.sample.read(cx).value().to_string();
-        let key = Some((set, sample));
+        let key = Some((set, scope, sample.clone()));
         if self.previewed == key {
             return;
         }
         self.previewed = key;
-        let (set, sample) = self.previewed.as_ref().expect("set above");
-        let text = match rules::preview(set, sample.as_bytes()) {
+        let text = match self.state.read(cx).preview_match_rules(&sample) {
             Ok(out) => {
                 self.preview = Ok(out.applied_rule_ids.len());
                 String::from_utf8_lossy(&out.result).replace("\r\n", "\n")

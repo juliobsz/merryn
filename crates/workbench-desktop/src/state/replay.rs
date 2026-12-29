@@ -596,6 +596,10 @@ pub fn next_redirect(target: &Target, wire: &[u8], response: &[u8]) -> Option<(T
     }
     request.target = next[Position::BeforePath..Position::AfterQuery].to_string();
     request.headers.set("Host", authority(&next_target));
+    // Cleartext origins speak HTTP/1.1.
+    if !tls && request.version.starts_with("HTTP/2") {
+        request.version = "HTTP/1.1".into();
+    }
     if !same_host {
         request.headers.remove("cookie");
         request.headers.remove("authorization");
@@ -1388,6 +1392,7 @@ impl AppState {
                     options: SendOptions {
                         raw: !http2,
                         http2,
+                        fix_content_length: settings.auto_content_length,
                         timeout: SEND_TIMEOUT,
                         ..SendOptions::default()
                     },
@@ -1601,6 +1606,19 @@ mod tests {
         let wire = prepare_request(text, SendSettings::default(), &plain).unwrap();
         assert!(wire.starts_with(b"GET / HTTP/1.1\r\n"));
         assert!(!super::speaks_http2(&plain, &wire, false));
+    }
+
+    #[test]
+    fn a_redirect_to_cleartext_leaves_http2() {
+        let secure = Target::new("a.test", 443, true);
+        let next = |to: &str| {
+            let response = format!("HTTP/2 302\r\nlocation: {to}\r\n\r\n");
+            super::next_redirect(&secure, b"GET / HTTP/2\r\n\r\n", response.as_bytes())
+                .unwrap()
+                .1
+        };
+        assert!(next("http://a.test/x").starts_with(b"GET /x HTTP/1.1\r\n"));
+        assert!(next("https://a.test/x").starts_with(b"GET /x HTTP/2\r\n"));
     }
 
     #[test]

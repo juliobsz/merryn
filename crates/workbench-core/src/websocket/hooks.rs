@@ -1,7 +1,10 @@
 //! Ordered message hooks and a cancellation-safe intercept queue.
 use crate::engine::{EngineHandle, HookAction, HookFuture, HookId};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::{oneshot, watch};
 
 use super::{Direction, WsContext, WsMessage};
@@ -40,9 +43,12 @@ pub struct PendingMessage {
 }
 
 type Decision = Option<WsMessage>;
+
+/// Unique across queues, as for held HTTP messages.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Default)]
 struct State {
-    next: u64,
     enabled: bool,
     pending: BTreeMap<u64, (PendingMessage, oneshot::Sender<Decision>)>,
 }
@@ -145,8 +151,7 @@ impl WebSocketHooks for WsInterceptQueue {
                 if !state.enabled || message.opcode.is_control() {
                     return HookAction::Continue;
                 }
-                state.next += 1;
-                let id = state.next;
+                let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 state.pending.insert(
                     id,
                     (
