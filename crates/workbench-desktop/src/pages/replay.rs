@@ -441,6 +441,16 @@ impl ReplayPage {
                     .on_click(|_, window, cx| dialogs::open_curl_import(window, cx)),
             )
             .child(
+                Button::new("minimize-request")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(gpui_kit::assets::IconName::ListFilter))
+                    .label("Minimize")
+                    .tooltip("Remove unnecessary headers and parameters from this request")
+                    .disabled(active.is_none())
+                    .on_click(|_, window, cx| crate::pages::minimizer::open(window, cx)),
+            )
+            .child(
                 Button::new("copy-curl")
                     .small()
                     .ghost()

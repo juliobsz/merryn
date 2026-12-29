@@ -538,6 +538,36 @@ impl TableDelegate for ExchangeTable {
             &self.state,
         ))
         .item(item(
+            "Send to Scanner",
+            ExchangeAction::SendTo(PageId::Scanner),
+            &self.state,
+        ))
+        .item(item(
+            "Send to Authorization",
+            ExchangeAction::SendTo(PageId::Authorization),
+            &self.state,
+        ))
+        .item(item(
+            "Send to Sequencer",
+            ExchangeAction::SendTo(PageId::Sequencer),
+            &self.state,
+        ))
+        .item(item(
+            "Send to API & GraphQL",
+            ExchangeAction::SendTo(PageId::ApiTesting),
+            &self.state,
+        ))
+        .item(item(
+            "Send to PoC Generator",
+            ExchangeAction::SendTo(PageId::Poc),
+            &self.state,
+        ))
+        .item(item(
+            "Send to Converter",
+            ExchangeAction::SendTo(PageId::Converter),
+            &self.state,
+        ))
+        .item(item(
             "Send to Comparer",
             ExchangeAction::SendTo(PageId::Comparer),
             &self.state,

@@ -183,8 +183,52 @@ impl Harness {
 /// Stages content that makes `page` worth looking at.
 fn prepare_page(h: &mut Harness, page: PageId) {
     match page {
-        PageId::Decoder | PageId::Comparer | PageId::Jwt => {
-            use crate::pages::{comparer::ComparerPage, decoder::DecoderPage, jwt::JwtPage};
+        PageId::Tasks => {
+            use workbench_core::tasks::{TaskHandle, TaskKind};
+            h.show(page);
+            h.capture("tasks-empty");
+            h.state(|s, cx| {
+                let hold = |done: u64, detail: &'static str| {
+                    move |task: TaskHandle| async move {
+                        task.set_done(done);
+                        task.set_detail(detail);
+                        task.cancelled().await;
+                    }
+                };
+                s.spawn_task(
+                    TaskKind::ContentDiscovery,
+                    "Folders of api.example.test",
+                    None,
+                    |task| async { task.finish(Err("The host closed the connection.".into())) },
+                    cx,
+                );
+                let paused = s.spawn_task(
+                    TaskKind::Crawler,
+                    "Crawl shop.example.test",
+                    None,
+                    hold(48, "https://shop.example.test/products?page=4"),
+                    cx,
+                );
+                s.pause_task(paused, cx);
+                s.spawn_task(
+                    TaskKind::Fuzzer,
+                    "POST /api/login",
+                    Some(1200),
+                    hold(450, "payload 450"),
+                    cx,
+                );
+            });
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        PageId::Decoder
+        | PageId::Comparer
+        | PageId::Jwt
+        | PageId::Sequencer
+        | PageId::Converter => {
+            use crate::pages::{
+                comparer::ComparerPage, converter::ConverterPage, decoder::DecoderPage,
+                jwt::JwtPage, sequencer::SequencerPage,
+            };
             h.show(page);
             h.cx.update_window(h.window, |_, window, cx| {
                 let view = h.shell.read(cx).page_view(page).unwrap().clone();
@@ -201,10 +245,23 @@ fn prepare_page(h: &mut Harness, page: PageId) {
                         .downcast::<JwtPage>()
                         .unwrap()
                         .update(cx, |p, cx| p.example(window, cx)),
+                    PageId::Sequencer => view
+                        .downcast::<SequencerPage>()
+                        .unwrap()
+                        .update(cx, |p, cx| p.example(window, cx)),
+                    PageId::Converter => view
+                        .downcast::<ConverterPage>()
+                        .unwrap()
+                        .update(cx, |p, cx| p.example(window, cx)),
                     _ => unreachable!(),
                 }
             })
             .unwrap();
+            if page == PageId::Sequencer {
+                h.settle_until(|s| {
+                    !s.tools.sequencer.analyzing && s.tools.sequencer.analysis.is_some()
+                });
+            }
         }
         PageId::Search => {
             h.show(page);
@@ -553,6 +610,23 @@ fn prepare_replay(h: &mut Harness) {
         h.capture("replay-inspector");
         h.cx.update(|cx| page.update(cx, |p, cx| p.toggle_inspector(cx)));
     }
+    // Stage the Request Minimizer dialog against the local origin, then close it.
+    let minimizer_view =
+        h.cx.update_window(h.window, |_, window, cx| {
+            crate::pages::minimizer::open_dialog_entity(window, cx)
+        })
+        .unwrap();
+    h.cx.update(|cx| minimizer_view.update(cx, |v, cx| v.start(cx)));
+    wait_real(h, |s| {
+        s.tools.minimizer.snapshot().is_some_and(|r| r.finished)
+    });
+    h.capture("replay-minimizer");
+    h.cx.update_window(h.window, |_, window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.close_dialog(cx);
+    })
+    .unwrap();
+    h.state(|s, cx| s.minimizer_reset(cx));
 }
 
 /// Like [`Harness::settle_until`], also waiting in real time (up to 15 s)

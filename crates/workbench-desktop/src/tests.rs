@@ -28,6 +28,7 @@ pub(crate) mod assistant;
 pub(crate) mod e2e;
 mod proxy_automation;
 pub(crate) mod replay;
+mod utilities;
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -486,6 +487,41 @@ async fn send_to_a_placeholder_page_delivers_the_exchange(cx: &mut TestAppContex
         // Automate's editor is editable and opens on the raw message.
         assert_eq!(editor.tab(), crate::widgets::message_editor::EditorTab::Raw);
     });
+}
+
+#[gpui_kit::test]
+async fn tasks_pause_cancel_and_clear_from_the_page(cx: &mut TestAppContext) {
+    use workbench_core::tasks::{TaskKind, TaskState};
+    let fixture = Fixture::new("tasks", 1);
+    let ui = open_fixture(cx, &fixture, 1 + DEMO_ROWS).await;
+    let id = ui.state.update(cx, |s, cx| {
+        s.spawn_task(
+            TaskKind::Crawler,
+            "Crawl",
+            None,
+            |task| async move { task.cancelled().await },
+            cx,
+        )
+    });
+    show(&ui, cx, PageId::Tasks);
+    let click = |cx: &mut TestAppContext, button: gpui_kit::ElementId| {
+        cx.update_window(ui.window, |_, window, cx| window.click(button, cx))
+            .unwrap();
+        cx.run_until_parked();
+        render(&ui, cx);
+    };
+    let task_state = |cx: &mut TestAppContext| {
+        ui.state
+            .read_with(cx, |s, _| s.task_list().first().map(|t| t.state.clone()))
+    };
+    click(cx, ("task-pause", id.0).into());
+    assert_eq!(task_state(cx), Some(TaskState::Paused));
+    click(cx, ("task-pause", id.0).into());
+    assert_eq!(task_state(cx), Some(TaskState::Running));
+    click(cx, ("task-cancel", id.0).into());
+    assert_eq!(task_state(cx), Some(TaskState::Cancelled));
+    click(cx, "tasks-clear".into());
+    assert_eq!(task_state(cx), None);
 }
 
 #[gpui_kit::test]

@@ -274,3 +274,48 @@ async fn cancellation_before_work_and_malformed_requests_do_not_send() {
     );
     assert_eq!(handle.progress().stopped, Some(Stop::InvalidRequest));
 }
+
+#[tokio::test]
+async fn run_with_task_reports_attempts_and_honors_cancel() {
+    use crate::tasks::{TaskKind, TaskRegistry};
+    let registry = TaskRegistry::default();
+    let task = registry.start(TaskKind::Minimizer, "Minimize", None);
+    let req = request(b"GET /p?a=1&b=2 HTTP/1.1\r\nHost: example.test\r\nX-Extra: 1\r\n\r\n");
+    let fake = Fake(|r| {
+        Ok(if r.query_params().iter().any(|(k, _)| k == "a") {
+            OK
+        } else {
+            b"HTTP/1.1 400 Bad\r\n\r\nstable"
+        })
+    });
+    let mut seen = Vec::new();
+    let result = Minimizer::new(Arc::new(fake), Config::default())
+        .run_with_task(req, &baseline(), &task, |attempt, _| {
+            seen.push((attempt.name.clone(), attempt.outcome.clone()));
+        })
+        .await
+        .unwrap();
+    task.finish(Ok(()));
+    assert_eq!(result.stopped, Stop::Complete);
+    assert_eq!(seen.len(), result.log.len());
+    assert_eq!(registry.snapshot()[0].done as usize, result.log.len());
+    assert_eq!(
+        result.raw,
+        b"GET /p?a=1 HTTP/1.1\r\nHost: example.test\r\n\r\n"
+    );
+
+    // Task cancellation before running returns Cancelled without sending.
+    let task2 = registry.start(TaskKind::Minimizer, "Cancel", None);
+    registry.cancel(task2.id());
+    let res = Minimizer::new(Arc::new(Fake(|_| panic!())), Config::default())
+        .run_with_task(
+            request(b"GET /?a=1 HTTP/1.1\r\nHost: example.test\r\n\r\n"),
+            &baseline(),
+            &task2,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    task2.finish(Ok(()));
+    assert_eq!(res.stopped, Stop::Cancelled);
+}
