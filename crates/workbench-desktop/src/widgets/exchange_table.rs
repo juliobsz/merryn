@@ -311,17 +311,18 @@ impl TableDelegate for ExchangeTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        let tr = div().id(("row", row_ix));
-        let Some(id) = self.row(row_ix, cx).map(|summary| summary.id) else {
-            return tr;
-        };
+        // `None` while the row's page loads; pressing it must still replace
+        // the exchange of an earlier press.
+        let painted = self.row(row_ix, cx).map(|summary| (row_ix, summary.id));
         let press = move |table: &mut TableState<Self>,
                           _: &MouseDownEvent,
                           _: &mut Window,
                           _: &mut Context<TableState<Self>>| {
-            table.delegate_mut().pressed = Some((row_ix, id));
+            table.delegate_mut().pressed = painted;
         };
-        tr.on_mouse_down(MouseButton::Left, cx.listener(press))
+        div()
+            .id(("row", row_ix))
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
             .on_mouse_down(MouseButton::Right, cx.listener(press))
             .on_click(cx.listener(move |table, event: &ClickEvent, _, _| {
                 let delegate = table.delegate_mut();
@@ -329,7 +330,7 @@ impl TableDelegate for ExchangeTable {
                 let pressed = delegate
                     .pressed
                     .filter(|(row, _)| matches!(event, ClickEvent::Mouse(_)) && *row == row_ix);
-                delegate.clicked = pressed.or(Some((row_ix, id)));
+                delegate.clicked = pressed.or(painted);
             }))
     }
 
