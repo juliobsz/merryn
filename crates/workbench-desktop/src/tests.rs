@@ -813,3 +813,115 @@ async fn logger_filters_by_source_independently_of_history(cx: &mut TestAppConte
         5 + DEMO_ROWS
     );
 }
+
+/// Adds a live row above the history without repainting the window.
+fn prepend_live_row(state: &mut AppState) {
+    let mut arrival = state.history_row(0).unwrap().clone();
+    arrival.id = workbench_core::ExchangeId::from_i64(arrival.id.as_i64() + 1);
+    arrival.seq += 1;
+    let browse = state.browse.as_mut().unwrap();
+    let request = browse.session.live_refresh_request(&[]).unwrap();
+    let mut result = {
+        let reader = browse.history_reader.lock().unwrap();
+        request.run(reader.as_ref().unwrap()).unwrap()
+    };
+    result.arrivals = vec![arrival];
+    let (_, outcome) = browse.session.accept_live_refresh(request, Ok(result));
+    assert_eq!(outcome.prepended, 1);
+}
+
+#[gpui_kit::test]
+async fn clicking_a_row_opens_the_exchange_shown_there_when_live_rows_arrive(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let fixture = Fixture::new("click-race", 12);
+    let ui = open_fixture(cx, &fixture, 12 + DEMO_ROWS).await;
+    let page = history_page(&ui, cx);
+    let table = page.read_with(cx, |page, _| page.table.clone());
+
+    // Rows arrive before the press, then between the press and the release.
+    for repaint_while_pressed in [false, true] {
+        render(&ui, cx);
+        let shown = ui.state.read_with(cx, |s, _| s.history_row(2).unwrap().id);
+        let state = ui.state.clone();
+        cx.update_window(ui.window, |_, window, cx| {
+            let position = window.find(("row", 2usize)).bounds().center();
+            if !repaint_while_pressed {
+                state.update(cx, |s, _| prepend_live_row(s));
+            }
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            if repaint_while_pressed {
+                state.update(cx, |s, _| prepend_live_row(s));
+                window.render_frame(cx);
+            }
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        render(&ui, cx);
+        ui.state.read_with(cx, |s, _| {
+            assert_eq!(
+                s.selected_exchange(),
+                Some(shown),
+                "repaint while pressed: {repaint_while_pressed}"
+            );
+            assert_eq!(s.selected_row(), Some(3));
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.selected_row()), Some(3));
+    }
+
+    // Keyboard selection still moves by row after a click.
+    cx.dispatch_keystroke(ui.window, gpui_kit::Keystroke::parse("down").unwrap());
+    cx.run_until_parked();
+    assert_eq!(ui.state.read_with(cx, |s, _| s.selected_row()), Some(4));
+}
+
+#[gpui_kit::test]
+async fn row_menu_acts_on_the_exchange_shown_there_when_live_rows_arrive(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent};
+    let fixture = Fixture::new("menu-race", 12);
+    let ui = open_fixture(cx, &fixture, 12 + DEMO_ROWS).await;
+    history_page(&ui, cx);
+    render(&ui, cx);
+    let shown = ui.state.read_with(cx, |s, _| s.history_row(2).unwrap().id);
+    let state = ui.state.clone();
+    cx.update_window(ui.window, |_, window, cx| {
+        let position = window.find(("row", 2usize)).bounds().center();
+        state.update(cx, |s, _| prepend_live_row(s));
+        let down = MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(&ui, cx);
+    // "Mark for export" is the last item.
+    press(&ui, cx, "up");
+    press(&ui, cx, "enter");
+    let marked = ui.state.read_with(cx, |s, _| {
+        (0..s.history_len())
+            .filter_map(|row| s.history_row(row).map(|r| r.id))
+            .filter(|id| s.is_export_marked(*id))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(marked, [shown]);
+}
