@@ -1384,6 +1384,12 @@ impl WorkbenchCore {
                 session_id,
                 bind_addr,
             };
+            // The failure event may not be queued yet. Never show a failed
+            // listener without its reason.
+            if let Some(message) = engine.storage_error() {
+                self.listener_error = Some(message.clone());
+                self.status_line = message;
+            }
         }
         if events.is_empty() && dropped == 0 {
             return storage_failed

@@ -272,6 +272,12 @@ impl EngineHandle {
         self.core.health.is_failed()
     }
 
+    /// Why storage failed, readable as soon as [`Self::storage_failed`] is
+    /// true (the event may follow later).
+    pub fn storage_error(&self) -> Option<String> {
+        self.core.health.first_error()
+    }
+
     /// A new read-only snapshot connection to the project.
     pub fn open_reader(&self) -> Result<ProjectReader, ProjectError> {
         Project::open_reader_for_info(&self.core.project_info)
