@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::*;
+use workbench_core::net::{HeaderList, ParsedRequest, Target, encoding::decode_body};
+use workbench_core::tools::curl;
 use workbench_core::{ExchangeDetail, ExchangeId, MessageRevision};
 
 use super::history::run_read;
@@ -64,17 +66,17 @@ pub enum ExchangeAction {
     CopyResponse,
 }
 
-/// Best-effort URL of an exchange. Summaries have no scheme yet, so the
-/// usual TLS ports are shown as `https`.
-pub fn exchange_url(authority: &str, path: &str) -> String {
-    let tls = authority.ends_with(":443") || authority.ends_with(":8443");
-    let scheme = if tls { "https" } else { "http" };
-    let authority = authority.strip_suffix(":443").unwrap_or(authority);
-    let authority = if tls {
-        authority
+/// URL of an exchange. Exchanges recorded before the scheme was stored, and
+/// opaque tunnels, have none: there the usual TLS ports mean `https`.
+pub fn exchange_url(scheme: Option<&str>, authority: &str, path: &str) -> String {
+    let guess = if authority.ends_with(":443") || authority.ends_with(":8443") {
+        "https"
     } else {
-        authority.strip_suffix(":80").unwrap_or(authority)
+        "http"
     };
+    let scheme = scheme.unwrap_or(guess);
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    let authority = authority.strip_suffix(default_port).unwrap_or(authority);
     format!("{scheme}://{authority}{path}")
 }
 
@@ -99,52 +101,88 @@ pub fn start_line(detail: &ExchangeDetail, revision: &MessageRevision) -> String
     }
 }
 
-/// Raw HTTP/1.1 text of a stored message with its body decoded lossily.
+/// Raw HTTP/1.1 text of a stored message, its body content-decoded where
+/// possible and read lossily. A decoded request loses the headers that
+/// described its encoding, so it can be sent as shown.
 pub fn raw_message(
     detail: &ExchangeDetail,
     revision: &MessageRevision,
     body: Option<&LoadedBody>,
 ) -> String {
+    let mut headers = HeaderList(
+        revision
+            .headers
+            .iter()
+            .map(|h| {
+                (
+                    h.name.clone(),
+                    String::from_utf8_lossy(&h.value).into_owned(),
+                )
+            })
+            .collect(),
+    );
+    let mut bytes = body.map(|b| b.bytes.to_vec()).unwrap_or_default();
+    if let Some(decoded) = decode_body(&headers, &bytes) {
+        bytes = decoded.bytes;
+        if revision.direction == workbench_core::MessageDirection::Request {
+            headers.remove("content-encoding");
+            if headers.get("content-length").is_some() {
+                headers.set("Content-Length", bytes.len().to_string());
+            }
+        }
+    }
     let mut out = start_line(detail, revision);
     out.push_str("\r\n");
-    for header in &revision.headers {
-        out.push_str(&header.name);
+    for (name, value) in headers.iter() {
+        out.push_str(name);
         out.push_str(": ");
-        out.push_str(&String::from_utf8_lossy(&header.value));
+        out.push_str(value);
         out.push_str("\r\n");
     }
     out.push_str("\r\n");
-    if let Some(body) = body {
-        out.push_str(&String::from_utf8_lossy(&body.bytes[..]));
-    }
+    out.push_str(&String::from_utf8_lossy(&bytes));
     out
 }
 
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
-/// `curl` command line that repeats the request.
-pub fn curl_command(detail: &ExchangeDetail, body: Option<&LoadedBody>) -> String {
-    let url = exchange_url(&detail.summary.authority, &detail.summary.path);
-    let mut out = format!("curl -X {} {}", detail.summary.method, shell_quote(&url));
-    for header in &detail.request.headers {
-        let name = header.name.to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "host" | "content-length" | "proxy-connection"
-        ) {
-            continue;
-        }
-        let value = String::from_utf8_lossy(&header.value);
-        out.push_str(" \\\n  -H ");
-        out.push_str(&shell_quote(&format!("{}: {value}", header.name)));
-    }
-    if let Some(body) = body.filter(|b| !b.bytes.is_empty()) {
-        out.push_str(" \\\n  --data-binary ");
-        out.push_str(&shell_quote(&String::from_utf8_lossy(&body.bytes[..])));
-    }
-    out
+/// `curl` command line that repeats the request with its exact body bytes.
+pub fn curl_command(detail: &ExchangeDetail, body: Option<&LoadedBody>) -> Result<String, String> {
+    let summary = &detail.summary;
+    let url = exchange_url(summary.scheme.as_deref(), &summary.authority, "/");
+    let url = url::Url::parse(&url).map_err(|e| e.to_string())?;
+    let target = Target::new(
+        url.host_str()
+            .unwrap_or_default()
+            .trim_matches(['[', ']'])
+            .to_string(),
+        url.port_or_known_default().unwrap_or(80),
+        url.scheme() == "https",
+    );
+    let request = ParsedRequest {
+        method: summary.method.clone(),
+        target: summary.path.clone(),
+        version: detail.request.protocol_version.clone(),
+        headers: HeaderList(
+            detail
+                .request
+                .headers
+                .iter()
+                .filter(|h| {
+                    // curl computes these for the body it is given.
+                    !["content-length", "transfer-encoding", "proxy-connection"]
+                        .iter()
+                        .any(|n| h.name.eq_ignore_ascii_case(n))
+                })
+                .map(|h| {
+                    (
+                        h.name.clone(),
+                        String::from_utf8_lossy(&h.value).into_owned(),
+                    )
+                })
+                .collect(),
+        ),
+        body: body.map(|b| b.bytes.to_vec()).unwrap_or_default(),
+    };
+    Ok(curl::copy_as_curl(&request, &target))
 }
 
 impl AppState {
@@ -194,7 +232,8 @@ impl AppState {
         action: ExchangeAction,
         cx: &mut Context<Self>,
     ) {
-        let url = exchange_url(&detail.summary.authority, &detail.summary.path);
+        let summary = &detail.summary;
+        let url = exchange_url(summary.scheme.as_deref(), &summary.authority, &summary.path);
         let request_text = raw_message(detail, &detail.request, request.as_ref());
         let response_text = detail
             .response
@@ -228,12 +267,14 @@ impl AppState {
                 self.navigate(page, cx);
             }
             ExchangeAction::CopyUrl => copy(url, "the URL", self, cx),
-            ExchangeAction::CopyCurl => copy(
-                curl_command(detail, request.as_ref()),
-                "the request as cURL",
-                self,
-                cx,
-            ),
+            ExchangeAction::CopyCurl => match curl_command(detail, request.as_ref()) {
+                Ok(command) => copy(command, "the request as cURL", self, cx),
+                Err(err) => self.toast(
+                    ToastLevel::Warning,
+                    format!("Could not write a cURL command: {err}"),
+                    cx,
+                ),
+            },
             ExchangeAction::CopyRequest => copy(request_text, "the request", self, cx),
             ExchangeAction::CopyResponse => match response_text {
                 Some(text) => copy(text, "the response", self, cx),
@@ -245,16 +286,19 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{exchange_url, shell_quote};
+    use super::exchange_url;
 
     #[test]
-    fn urls_guess_tls_ports_and_drop_default_ports() {
-        assert_eq!(exchange_url("a.test:443", "/x"), "https://a.test/x");
-        assert_eq!(exchange_url("a.test:80", "/x?y"), "http://a.test/x?y");
+    fn urls_use_the_stored_scheme_and_guess_only_without_one() {
+        let url = exchange_url;
+        assert_eq!(url(Some("https"), "a.test", "/x"), "https://a.test/x");
         assert_eq!(
-            exchange_url("127.0.0.1:8080", "/"),
-            "http://127.0.0.1:8080/"
+            url(Some("https"), "a.test:9102", "/"),
+            "https://a.test:9102/"
         );
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(url(Some("http"), "a.test:443", "/"), "http://a.test:443/");
+        assert_eq!(url(None, "a.test:443", "/x"), "https://a.test/x");
+        assert_eq!(url(None, "a.test:80", "/x?y"), "http://a.test/x?y");
+        assert_eq!(url(None, "127.0.0.1:8080", "/"), "http://127.0.0.1:8080/");
     }
 }

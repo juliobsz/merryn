@@ -103,18 +103,39 @@ impl ProjectReader {
         after: Option<i64>,
         limit: usize,
     ) -> Result<Vec<StoredMessage>, ProjectError> {
+        self.websocket_rows("id>? ORDER BY id", exchange_id, after.unwrap_or(0), limit)
+    }
+
+    /// The newest `limit` messages, in commit order.
+    pub fn latest_websocket_messages(
+        &self,
+        exchange_id: ExchangeId,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, ProjectError> {
+        let mut rows = self.websocket_rows("id>? ORDER BY id DESC", exchange_id, 0, limit)?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    fn websocket_rows(
+        &self,
+        range: &str,
+        exchange_id: ExchangeId,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, ProjectError> {
         let sql = |e| ProjectError::sqlite(&self.info.path, e);
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT id,at_ms,outbound,opcode,payload,original_opcode,original,dropped
-            FROM websocket_messages WHERE exchange_id=? AND id>? ORDER BY id LIMIT ?",
-            )
+            FROM websocket_messages WHERE exchange_id=? AND {range} LIMIT ?"
+            ))
             .map_err(sql)?;
         stmt.query_map(
             params![
                 exchange_id.as_i64(),
-                after.unwrap_or(0),
+                after,
                 i64::try_from(limit).unwrap_or(i64::MAX)
             ],
             |row| {

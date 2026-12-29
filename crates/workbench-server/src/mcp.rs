@@ -33,7 +33,7 @@ pub async fn rpc(tools: &Tools, input: &[u8]) -> Option<Value> {
                 .as_str()
                 .filter(|v| versions.contains(v))
                 .unwrap_or("2025-11-25");
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")}})
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"merryn-server","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":definitions()}),

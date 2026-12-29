@@ -48,11 +48,9 @@ impl AppState {
             let outcome = work.await;
             this.update(cx, |this, cx| {
                 let _ = this.core.finish_trust_job(outcome);
-                // CA creation can replace the engine. Re-register hooks with
-                // the new engine while retaining the persisted rule set.
-                this.match_replace.hook = None;
-                this.match_replace.hook_id = None;
-                let _ = this.ensure_match_replace();
+                // CA creation can replace the engine. Register the hooks on the
+                // new one, keeping rules, switches and filters.
+                this.ensure_intercept(cx);
                 this.refresh(cx);
                 this.continue_quit(cx);
             })
@@ -93,9 +91,7 @@ impl AppState {
             let outcome = work.await;
             this.update(cx, |this, cx| {
                 let _ = this.core.finish_trust_job(outcome);
-                this.match_replace.hook = None;
-                this.match_replace.hook_id = None;
-                let _ = this.ensure_match_replace();
+                this.ensure_intercept(cx);
                 this.refresh(cx);
                 this.continue_quit(cx);
             })

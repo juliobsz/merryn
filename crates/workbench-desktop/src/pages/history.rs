@@ -438,7 +438,11 @@ impl HistoryPage {
         let marked = state.is_export_marked(summary.id);
         let scope = state.scope_label(summary);
         let mono = theme.mono_font_family.clone();
-        let url = crate::state::send_to::exchange_url(&summary.authority, &summary.path);
+        let url = crate::state::send_to::exchange_url(
+            summary.scheme.as_deref(),
+            &summary.authority,
+            &summary.path,
+        );
         let id = summary.id;
         let derived_count = state
             .core

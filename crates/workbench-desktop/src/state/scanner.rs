@@ -11,7 +11,7 @@ use std::{
 use workbench_core::{
     BodyCompleteness, EngineEvent, EngineEventRecv, EngineHandle, ExchangeId, ExchangeState,
     ListOrder, MessageRevision, ProjectError, ProjectReader,
-    net::{HeaderList, ParsedRequest, ParsedResponse},
+    net::{HeaderList, ParsedRequest, ParsedResponse, encoding::decode_available},
     tools::{
         findings::FindingStore,
         passive::{CustomCheck, Exchange, MAX_BODY, PassiveScanner, ScanControl, ScannerSettings},
@@ -507,10 +507,7 @@ fn review(
     let Some(status) = response.status_code else {
         return Ok(());
     };
-    let url = match &row.scheme {
-        Some(scheme) => format!("{scheme}://{}{}", row.authority, row.path),
-        None => exchange_url(&row.authority, &row.path),
-    };
+    let url = exchange_url(row.scheme.as_deref(), &row.authority, &row.path);
     let Ok(url) = url.parse() else { return Ok(()) };
     let request = ParsedRequest {
         method: row.method.clone(),
@@ -527,13 +524,16 @@ fn review(
     } else {
         vec![]
     };
-    let response = ParsedResponse {
+    let mut response = ParsedResponse {
         version: response.protocol_version.clone(),
         status,
         reason: response.reason_phrase.clone().unwrap_or_default(),
         headers: headers(&response),
         body,
     };
+    if let Some(whole) = decode_available(&mut response.headers, &mut response.body) {
+        partial |= !whole;
+    }
     let Ok(mut exchange) = Exchange::new(id.as_i64(), row.started_at_ms, &url, &request, &response)
     else {
         return Ok(());
