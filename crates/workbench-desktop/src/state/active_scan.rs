@@ -8,8 +8,8 @@ use workbench_core::{
     net::{OutboundRequest, RequestSource, SendOptions, Target},
     tasks::{TaskId, TaskKind},
     tools::active::{
-        ActiveFinding, CheckKind, InsertionPoint, ResponseObservation, evaluate, mutate_request,
-        normalize_request,
+        ActiveFinding, CheckKind, InsertionPoint, ResponseObservation, decode_response, evaluate,
+        mutate_request, normalize_request,
     },
 };
 
@@ -96,7 +96,10 @@ impl AppState {
         }
         if self.tools.active_scan.run.as_ref().is_some_and(|run| {
             let run = run.lock().unwrap_or_else(|e| e.into_inner());
-            run.task_id.is_some() && run.completed < run.payloads.len() && !run.cancelled
+            run.task_id.is_some()
+                && run.completed < run.payloads.len()
+                && !run.cancelled
+                && run.error.is_none()
         }) {
             return Err("An active scan is already running.".into());
         }
@@ -117,7 +120,6 @@ impl AppState {
         };
         let payloads = payloads
             .into_iter()
-            .map(|payload| payload.trim_end().to_string())
             .filter(|payload| !payload.is_empty())
             .take(1_000)
             .collect::<Vec<_>>();
@@ -156,6 +158,7 @@ impl AppState {
                     let baseline = baseline
                         .parsed()
                         .ok_or_else(|| "The baseline response could not be parsed.".to_string())?;
+                    let baseline = decode_response(&baseline);
                     let baseline = ResponseObservation::from_response(&baseline);
                     shared.lock().unwrap_or_else(|e| e.into_inner()).baseline = Some(baseline);
                     for (index, payload) in payloads.iter().enumerate() {
@@ -185,6 +188,7 @@ impl AppState {
                         let parsed = response
                             .parsed()
                             .ok_or_else(|| "A scan response could not be parsed.".to_string())?;
+                        let parsed = decode_response(&parsed);
                         let findings = evaluate(baseline, &parsed, payload, &CheckKind::ALL);
                         let mut run = shared.lock().unwrap_or_else(|e| e.into_inner());
                         run.findings.extend(findings);

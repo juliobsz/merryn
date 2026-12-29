@@ -107,7 +107,18 @@ pub fn mutate_request(
     match point {
         InsertionPoint::Body => {
             result.body = payload.as_bytes().to_vec();
-            result.fix_content_length();
+            let chunked = result
+                .headers
+                .get("transfer-encoding")
+                .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
+            if chunked {
+                result.headers.remove("transfer-encoding");
+                result
+                    .headers
+                    .set("Content-Length", result.body.len().to_string());
+            } else {
+                result.fix_content_length();
+            }
         }
         InsertionPoint::Header(name) => result.headers.set(name, payload),
         InsertionPoint::QueryParameter(name) => {
@@ -118,39 +129,72 @@ pub fn mutate_request(
 }
 
 fn replace_query_parameter(target: &str, name: &str, payload: &str) -> String {
-    let Some((before_query, query_and_fragment)) = target.split_once('?') else {
-        return format!("{target}?{name}={}", encode_component(payload));
-    };
-    let (query, fragment) = query_and_fragment
+    let (before_fragment, fragment) = target
         .split_once('#')
-        .map_or((query_and_fragment, ""), |(q, f)| (q, f));
-    let mut found = false;
-    let mut parts = Vec::new();
-    for pair in query.split('&') {
-        if pair.is_empty() {
-            continue;
+        .map_or((target, None), |(before, fragment)| {
+            (before, Some(fragment))
+        });
+    let encoded_payload = encode_component(payload);
+    let mut output = if let Some((path, query)) = before_fragment.split_once('?') {
+        let mut found = false;
+        let mut parts = Vec::new();
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (key, _) = pair.split_once('=').map_or((pair, ""), |(k, v)| (k, v));
+            if decode_component(key) == name {
+                parts.push(format!("{key}={encoded_payload}"));
+                found = true;
+            } else {
+                parts.push(pair.into());
+            }
         }
-        let (key, _) = pair.split_once('=').map_or((pair, ""), |(k, v)| (k, v));
-        if key == name {
-            parts.push(format!("{}={}", key, encode_component(payload)));
-            found = true;
-        } else {
-            parts.push(pair.into());
+        if !found {
+            parts.push(format!("{}={encoded_payload}", encode_component(name)));
         }
-    }
-    if !found {
-        parts.push(format!("{}={}", name, encode_component(payload)));
-    }
-    let mut output = format!("{}?{}", before_query, parts.join("&"));
-    if !fragment.is_empty() {
+        format!("{path}?{}", parts.join("&"))
+    } else {
+        format!(
+            "{before_fragment}?{}={encoded_payload}",
+            encode_component(name)
+        )
+    };
+    if let Some(fragment) = fragment {
         output.push('#');
         output.push_str(fragment);
     }
     output
 }
 
+fn decode_component(value: &str) -> String {
+    url::form_urlencoded::parse(value.as_bytes())
+        .next()
+        .map_or_else(String::new, |(key, _)| key.into_owned())
+}
+
 fn encode_component(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// Returns a copy of `response` with its body content-decoded when the body
+/// decodes completely. Unknown or incomplete encodings keep the raw bytes.
+pub fn decode_response(response: &ParsedResponse) -> ParsedResponse {
+    let Some(decoded) = crate::net::encoding::decode_body(&response.headers, &response.body) else {
+        return response.clone();
+    };
+    if !decoded.complete {
+        return response.clone();
+    }
+    let mut decoded_response = response.clone();
+    decoded_response.body = decoded.bytes;
+    decoded_response.headers.remove("content-encoding");
+    if decoded_response.headers.get("content-length").is_some() {
+        decoded_response
+            .headers
+            .set("Content-Length", decoded_response.body.len().to_string());
+    }
+    decoded_response
 }
 
 /// Run the deterministic checks for one response.
@@ -295,6 +339,75 @@ mod tests {
         let b = mutate_request(&b, &InsertionPoint::Body, "payload");
         assert_eq!(b.body, b"payload");
         assert_eq!(b.headers.get("content-length"), Some("7"));
+    }
+
+    #[test]
+    fn mutates_chunked_body_with_plain_length_framing() {
+        let mut request = request();
+        request.method = "POST".into();
+        request.headers.set("Transfer-Encoding", "chunked");
+        request.body = b"5\r\nhello\r\n0\r\n\r\n".to_vec();
+        let mutated = mutate_request(&request, &InsertionPoint::Body, "probe");
+        assert_eq!(mutated.body, b"probe");
+        assert_eq!(mutated.headers.get("transfer-encoding"), None);
+        assert_eq!(mutated.headers.get("content-length"), Some("5"));
+    }
+
+    #[test]
+    fn handles_query_fragments_and_encoded_parameter_names() {
+        let mut request = request();
+        request.target = "/search#frag".into();
+        let inserted = mutate_request(
+            &request,
+            &InsertionPoint::QueryParameter("q".into()),
+            "probe",
+        );
+        assert_eq!(inserted.target, "/search?q=probe#frag");
+
+        request.target = "/search?%71=old&keep=yes#frag".into();
+        let replaced = mutate_request(
+            &request,
+            &InsertionPoint::QueryParameter("q".into()),
+            "probe",
+        );
+        assert_eq!(replaced.target, "/search?%71=probe&keep=yes#frag");
+
+        request.target = "/search?a=1".into();
+        let added = mutate_request(
+            &request,
+            &InsertionPoint::QueryParameter("x y".into()),
+            "probe",
+        );
+        assert_eq!(added.target, "/search?a=1&x+y=probe");
+    }
+
+    #[test]
+    fn decodes_compressed_responses_before_checking_bodies() {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(b"SQL syntax error: merryn-probe")
+            .unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut response = response(500, "");
+        response.headers.set("Content-Encoding", "gzip");
+        response.body = compressed.clone();
+        let decoded = decode_response(&response);
+        assert_eq!(decoded.body, b"SQL syntax error: merryn-probe");
+        assert_eq!(decoded.headers.get("content-encoding"), None);
+        let findings = evaluate(
+            ResponseObservation {
+                status: 200,
+                body_length: 2,
+            },
+            &decoded,
+            "merryn-probe",
+            &[CheckKind::Reflection, CheckKind::ErrorDisclosure],
+        );
+        assert_eq!(findings.len(), 2);
+
+        response.body.truncate(compressed.len() - 4);
+        assert_eq!(decode_response(&response).body, response.body);
     }
 
     #[test]
