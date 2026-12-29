@@ -102,8 +102,8 @@ pub fn start_line(detail: &ExchangeDetail, revision: &MessageRevision) -> String
 }
 
 /// Raw HTTP/1.1 text of a stored message, its body content-decoded where
-/// possible and read lossily. A decoded request loses the headers that
-/// described its encoding, so it can be sent as shown.
+/// possible and read lossily, with headers that fit the shown body. A request
+/// that does not decode completely stays encoded: it may be sent as shown.
 pub fn raw_message(
     detail: &ExchangeDetail,
     revision: &MessageRevision,
@@ -122,13 +122,13 @@ pub fn raw_message(
             .collect(),
     );
     let mut bytes = body.map(|b| b.bytes.to_vec()).unwrap_or_default();
-    if let Some(decoded) = decode_body(&headers, &bytes) {
+    if let Some(decoded) = decode_body(&headers, &bytes)
+        && (decoded.complete || revision.direction == workbench_core::MessageDirection::Response)
+    {
         bytes = decoded.bytes;
-        if revision.direction == workbench_core::MessageDirection::Request {
-            headers.remove("content-encoding");
-            if headers.get("content-length").is_some() {
-                headers.set("Content-Length", bytes.len().to_string());
-            }
+        headers.remove("content-encoding");
+        if headers.get("content-length").is_some() {
+            headers.set("Content-Length", bytes.len().to_string());
         }
     }
     let mut out = start_line(detail, revision);

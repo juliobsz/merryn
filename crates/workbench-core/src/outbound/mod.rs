@@ -89,7 +89,7 @@ fn authority(target: &Target) -> String {
 }
 
 /// Bytes written for a normalized send.
-fn normalize(raw: &[u8], target: &Target) -> Result<Vec<u8>, SendError> {
+fn normalize(raw: &[u8], target: &Target, fix_length: bool) -> Result<Vec<u8>, SendError> {
     let mut req = ParsedRequest::parse(raw)
         .map_err(|err| SendError::Protocol(format!("cannot normalize the request: {err}")))?;
     if req.target.contains("://") && req.method != "CONNECT" {
@@ -104,7 +104,9 @@ fn normalize(raw: &[u8], target: &Target) -> Result<Vec<u8>, SendError> {
             .0
             .insert(0, ("Host".to_string(), authority(target)));
     }
-    req.fix_content_length();
+    if fix_length {
+        req.fix_content_length();
+    }
     Ok(req.to_bytes())
 }
 
@@ -165,6 +167,7 @@ async fn exchange(
     wire: &[u8],
     options: &crate::net::SendOptions,
     head_only: bool,
+    spoke_h2: &mut bool,
 ) -> Result<Sent, SendError> {
     let max_body = options.max_response_bytes;
     let config = core.config();
@@ -182,7 +185,8 @@ async fn exchange(
             .await
             .map_err(|err| SendError::Tls(err.to_string()))?;
         let trust = stream.trust;
-        if options.http2 && stream.stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+        *spoke_h2 = options.http2 && stream.stream.get_ref().1.alpn_protocol() == Some(b"h2");
+        if *spoke_h2 {
             let response = h2::exchange(stream.stream, wire, target, max_body).await?;
             return Ok(Sent {
                 response,
@@ -243,23 +247,28 @@ async fn perform(
     let wire = if options.raw {
         request.raw.clone()
     } else {
-        normalize(&request.raw, &request.target)?
+        normalize(&request.raw, &request.target, options.fix_content_length)?
     };
     let mut described = describe_request(&wire);
+    // Until the origin negotiates, a failed send is recorded as requested.
+    let mut spoke_h2 = options.http2;
     let result = match tokio::time::timeout(
         options.timeout,
-        exchange(core, &request.target, &wire, &options, described.head_only),
+        exchange(
+            core,
+            &request.target,
+            &wire,
+            &options,
+            described.head_only,
+            &mut spoke_h2,
+        ),
     )
     .await
     {
         Ok(result) => result,
         Err(_) => Err(SendError::Timeout),
     };
-    let sent_h2 = match &result {
-        Ok(sent) => sent.response.version == "HTTP/2",
-        Err(_) => options.http2,
-    };
-    if options.http2 && sent_h2 {
+    if spoke_h2 {
         described.version = "HTTP/2".into();
     }
 

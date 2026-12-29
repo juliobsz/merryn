@@ -141,8 +141,19 @@ impl ExchangeView for ReaderView<'_> {
         let Some(body) = side.revision(self.detail()?).and_then(|r| r.body.as_ref()) else {
             return Ok(&[]);
         };
-        let id = body.id;
-        let end = limit.min(usize::try_from(body.committed_len).unwrap_or(usize::MAX));
+        let (id, committed) = (body.id, body.committed_len);
+        let headers = side
+            .revision(self.detail.as_ref().expect("read above"))
+            .map(|r| encoding_headers(&r.headers))
+            .unwrap_or_default();
+        // The limit counts decoded bytes, and framing can make a compressed
+        // body slightly longer than its text.
+        let stored = if headers.is_empty() {
+            limit
+        } else {
+            limit.saturating_add(limit / 16 + 4096)
+        };
+        let end = stored.min(usize::try_from(committed).unwrap_or(usize::MAX));
         let out = &mut self.bodies[side as usize];
         while out.len() < end {
             check(cancel)?;
@@ -155,15 +166,11 @@ impl ExchangeView for ReaderView<'_> {
         }
         let text = &mut self.decoded[side as usize];
         if text.is_none() {
-            let headers = side
-                .revision(self.detail.as_ref().expect("read above"))
-                .map(|r| encoding_headers(&r.headers))
-                .unwrap_or_default();
             *text = decode_body(&headers, &out[..end]).map(|d| d.bytes);
         }
         match text {
             Some(text) => Ok(&text[..text.len().min(limit)]),
-            None => Ok(&out[..end]),
+            None => Ok(&out[..end.min(limit)]),
         }
     }
 }

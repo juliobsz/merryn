@@ -68,7 +68,7 @@ fn revision(
 }
 
 impl<'a> LiveView<'a> {
-    /// `ctx` supplies the exchange, scheme and upstream authority; without
+    /// `ctx` supplies the exchange, scheme and recorded authority; without
     /// it (rule previews) the authority is the request's `Host`.
     pub fn new(
         ctx: Option<&HookContext>,
@@ -77,19 +77,8 @@ impl<'a> LiveView<'a> {
         scope: &ScopeRules,
     ) -> Self {
         let id = ctx.map_or(ExchangeId::from_raw(0), |c| c.exchange_id);
-        // Spelled as in history: IPv6 bracketed, default ports omitted.
         let authority = match ctx {
-            Some(c) => {
-                let host = if c.host.contains(':') && !c.host.starts_with('[') {
-                    format!("[{}]", c.host)
-                } else {
-                    c.host.clone()
-                };
-                match (c.scheme, c.port) {
-                    ("http", 80) | ("https", 443) => host,
-                    (_, port) => format!("{host}:{port}"),
-                }
-            }
+            Some(c) => c.authority.clone(),
             None => request
                 .and_then(ParsedRequest::host)
                 .unwrap_or_default()

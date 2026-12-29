@@ -101,6 +101,8 @@ pub struct SendOptions {
     /// when the origin does not negotiate h2; cleartext uses prior
     /// knowledge. Incompatible with raw mode.
     pub http2: bool,
+    /// Set `Content-Length` to the body length when normalizing.
+    pub fix_content_length: bool,
     /// Record the exchange in the open project.
     pub record: bool,
     /// Skip upstream certificate validation (on by default for testing tools).
@@ -115,6 +117,7 @@ impl Default for SendOptions {
             timeout: Duration::from_secs(30),
             raw: false,
             http2: false,
+            fix_content_length: true,
             record: true,
             ignore_tls_errors: true,
             max_response_bytes: 32 * 1024 * 1024,

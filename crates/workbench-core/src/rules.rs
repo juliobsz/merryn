@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::ScopeRules;
 use crate::automation::script::{Limits, Script, ScriptKind};
 use crate::engine::{HookAction, HookContext, HookFuture, ProxyHooks};
-use crate::net::encoding::decode_in_place;
+use crate::net::encoding::decode_body;
 use crate::net::{HeaderList, ParsedRequest, ParsedResponse};
 use crate::tools::query::{LiveView, Query};
 
@@ -177,9 +177,10 @@ impl CompiledRule {
         response: Option<&ParsedResponse>,
         scope: &ScopeRules,
     ) -> bool {
-        self.condition
-            .as_ref()
-            .is_none_or(|q| q.matches_live(LiveView::new(ctx, request, response, scope)))
+        self.condition.as_ref().is_none_or(|q| {
+            (request.is_some() || !q.reads_request())
+                && q.matches_live(LiveView::new(ctx, request, response, scope))
+        })
     }
 }
 
@@ -367,7 +368,7 @@ fn apply_request(compiled: &CompiledRule, request: &mut ParsedRequest) -> Result
                 compiled.rule.part,
                 RulePart::RequestBody | RulePart::AnyRequest
             );
-    let decoded = reads_body && decode_in_place(&mut next.headers, &mut next.body);
+    let decoded = reads_body && show_decoded(&next.headers, &mut next.body);
     let start = next.clone();
     if let RuleOperation::Script(source) = &compiled.rule.operation {
         run_script(compiled, source, Some(&mut next), None)?;
@@ -386,25 +387,48 @@ fn apply_request(compiled: &CompiledRule, request: &mut ParsedRequest) -> Result
     if next == start {
         return Ok(false);
     }
-    if next.body != start.body {
+    if settle_encoding(
+        &mut next.headers,
+        &request.headers,
+        decoded,
+        next.body != start.body,
+    ) {
         next.fix_content_length();
-    } else if decoded {
+    } else {
         next.body = request.body.clone();
-        restore_encoding(&mut next.headers, &request.headers);
     }
     *request = next;
     Ok(true)
 }
 
-/// Undoes the header side of a decode whose body did not change.
-fn restore_encoding(headers: &mut HeaderList, original: &HeaderList) {
-    headers.remove("content-encoding");
-    for value in original.get_all("content-encoding") {
-        headers.append("Content-Encoding", value);
+/// Decodes a body for a rule to read. Its headers stay as received, so rules
+/// can match and edit them.
+fn show_decoded(headers: &HeaderList, body: &mut Vec<u8>) -> bool {
+    match decode_body(headers, body) {
+        Some(decoded) if decoded.complete => {
+            *body = decoded.bytes;
+            true
+        }
+        _ => false,
     }
-    if let Some(value) = original.get("content-length") {
-        headers.set("Content-Length", value);
+}
+
+/// Makes the encoding headers of a changed message fit its body. Returns
+/// whether the body as the rule left it is sent, rather than the original:
+/// when the rule changed it, or changed how it is said to be encoded.
+fn settle_encoding(
+    headers: &mut HeaderList,
+    original: &HeaderList,
+    decoded: bool,
+    body_changed: bool,
+) -> bool {
+    let relabelled = !headers
+        .get_all("content-encoding")
+        .eq(original.get_all("content-encoding"));
+    if decoded && body_changed && !relabelled {
+        headers.remove("content-encoding");
     }
+    body_changed || decoded && relabelled
 }
 
 fn apply_response(compiled: &CompiledRule, response: &mut ParsedResponse) -> Result<bool, String> {
@@ -416,7 +440,7 @@ fn apply_response(compiled: &CompiledRule, response: &mut ParsedResponse) -> Res
                 compiled.rule.part,
                 RulePart::ResponseBody | RulePart::AnyResponse
             );
-    let decoded = reads_body && decode_in_place(&mut next.headers, &mut next.body);
+    let decoded = reads_body && show_decoded(&next.headers, &mut next.body);
     let start = next.clone();
     if let RuleOperation::Script(source) = &compiled.rule.operation {
         run_script(compiled, source, None, Some(&mut next))?;
@@ -435,14 +459,18 @@ fn apply_response(compiled: &CompiledRule, response: &mut ParsedResponse) -> Res
     if next == start {
         return Ok(false);
     }
-    if next.body != start.body {
+    if settle_encoding(
+        &mut next.headers,
+        &response.headers,
+        decoded,
+        next.body != start.body,
+    ) {
         // The edited body is sent whole, not chunked.
         next.headers.remove("transfer-encoding");
         next.headers
             .set("Content-Length", next.body.len().to_string());
-    } else if decoded {
+    } else {
         next.body = response.body.clone();
-        restore_encoding(&mut next.headers, &response.headers);
     }
     *response = next;
     Ok(true)
@@ -659,6 +687,15 @@ impl ProxyHooks for RuleSetHook {
             .iter()
             .any(|r| r.rule.part.is_request())
     }
+    fn wants_request_body(&self) -> bool {
+        self.compiled
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|r| !r.rule.part.is_request())
+            .filter_map(|r| r.condition.as_ref())
+            .any(Query::reads_request_body)
+    }
     fn wants_responses(&self) -> bool {
         self.compiled
             .read()
@@ -701,16 +738,19 @@ impl crate::engine::EngineHandle {
 }
 
 /// Applies the enabled rules for one raw message's direction without
-/// registering a live hook. Conditions see only that message, so a response
-/// preview cannot match on request fields.
-pub fn preview(rules: &RuleSet, raw: &[u8]) -> Result<PreviewResult, ValidationError> {
+/// registering a live hook. Conditions see only that message and `scope`, so
+/// a condition on request fields never matches a response.
+pub fn preview(
+    rules: &RuleSet,
+    raw: &[u8],
+    scope: &ScopeRules,
+) -> Result<PreviewResult, ValidationError> {
     rules.validate()?;
     let bad_message = |e: crate::net::ParseError| ValidationError {
         rule_id: None,
         field: "raw".into(),
         message: e.to_string(),
     };
-    let scope = ScopeRules::default();
     let mut applied = Vec::new();
     let is_response = raw.starts_with(b"HTTP/");
     let compiled = rules
@@ -723,7 +763,7 @@ pub fn preview(rules: &RuleSet, raw: &[u8]) -> Result<PreviewResult, ValidationE
     let result = if is_response {
         let mut message = ParsedResponse::parse(raw).map_err(bad_message)?;
         for rule in &compiled {
-            if rule.matches(None, None, Some(&message), &scope)
+            if rule.matches(None, None, Some(&message), scope)
                 && apply_response(rule, &mut message).map_err(|e| script_error(rule, e))?
             {
                 applied.push(rule.rule.id.clone());
@@ -733,7 +773,7 @@ pub fn preview(rules: &RuleSet, raw: &[u8]) -> Result<PreviewResult, ValidationE
     } else {
         let mut message = ParsedRequest::parse(raw).map_err(bad_message)?;
         for rule in &compiled {
-            if rule.matches(None, Some(&message), None, &scope)
+            if rule.matches(None, Some(&message), None, scope)
                 && apply_request(rule, &mut message).map_err(|e| script_error(rule, e))?
             {
                 applied.push(rule.rule.id.clone());
@@ -764,7 +804,12 @@ mod tests {
                 condition: None,
             }],
         };
-        let out = preview(&rules, b"GET / HTTP/1.1\r\nX-Test: old\r\n\r\n").unwrap();
+        let out = preview(
+            &rules,
+            b"GET / HTTP/1.1\r\nX-Test: old\r\n\r\n",
+            &ScopeRules::default(),
+        )
+        .unwrap();
         assert_eq!(out.applied_rule_ids, ["a"]);
         assert!(out.result.windows(3).any(|w| w == b"new"));
     }
@@ -789,7 +834,7 @@ mod tests {
         )
     }
     fn run(rule: Rule, raw: &[u8]) -> (String, bool) {
-        let out = preview(&RuleSet::new(vec![rule]), raw).unwrap();
+        let out = preview(&RuleSet::new(vec![rule]), raw, &ScopeRules::default()).unwrap();
         (
             String::from_utf8_lossy(&out.result).into_owned(),
             !out.applied_rule_ids.is_empty(),
@@ -840,6 +885,7 @@ mod tests {
         let out = preview(
             &RuleSet::new(vec![r]),
             b"POST / HTTP/1.1\r\n\r\n\xff\xfe OLD \xff",
+            &ScopeRules::default(),
         )
         .unwrap();
         assert!(out.result.ends_with(b"\xff\xfe new \xff"));
@@ -858,6 +904,7 @@ mod tests {
         let untouched = preview(
             &RuleSet::new(vec![literal(RulePart::AnyResponse, "200 OK", "201 Made")]),
             &raw,
+            &ScopeRules::default(),
         )
         .unwrap();
         assert!(untouched.result.ends_with(&raw[raw.len() - 20..]));
@@ -872,7 +919,7 @@ mod tests {
         for rule in &mut rules.rules {
             rule.enabled = true;
         }
-        let out = preview(&rules, raw).unwrap();
+        let out = preview(&rules, raw, &ScopeRules::default()).unwrap();
         assert_eq!(
             String::from_utf8(out.result).unwrap(),
             "GET / HTTP/1.1\r\nUser-Agent: workbench\r\n\r\n"
@@ -887,7 +934,7 @@ mod tests {
             RuleOperation::Script("request.nope();".into()),
         );
         let raw = b"GET / HTTP/1.1\r\n\r\n";
-        assert!(preview(&RuleSet::new(vec![bad]), raw).is_err());
+        assert!(preview(&RuleSet::new(vec![bad]), raw, &ScopeRules::default()).is_err());
     }
 
     fn gzip(data: &[u8]) -> Vec<u8> {
@@ -928,5 +975,59 @@ mod tests {
         raw.extend(gzip(&gzip(b"page")));
         let (out, _) = run(literal(RulePart::AnyResponse, "200 OK", "201 Made"), &raw);
         assert_eq!(out.matches("Content-Encoding: gzip").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn explicit_encoding_edits_survive_with_a_matching_body() {
+        let mut raw = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        raw.extend(gzip(b"page"));
+        let script = rule(
+            RulePart::AnyResponse,
+            Matcher::Literal(String::new()),
+            RuleOperation::Script(
+                "response.set_header(\"Content-Encoding\", \"identity\");".into(),
+            ),
+        );
+        for r in [literal(RulePart::AnyResponse, "gzip", "identity"), script] {
+            let (out, applied) = run(r, &raw);
+            assert!(
+                applied && out.contains("Content-Encoding: identity"),
+                "{out}"
+            );
+            assert!(
+                out.contains("Content-Length: 4") && out.ends_with("\r\n\r\npage"),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn previews_use_the_scope_and_never_invent_a_request() {
+        let scope = ScopeRules::new(vec![crate::ScopeRule {
+            id: crate::ScopeRuleId(1),
+            kind: crate::ScopeKind::In,
+            pattern: crate::ScopePattern::parse("a.test").unwrap(),
+            created_at_ms: 0,
+        }]);
+        let mut r = literal(RulePart::RequestFirstLine, "GET", "PUT");
+        r.condition = Some("scope eq in".into());
+        let raw = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
+        let set = RuleSet::new(vec![r]);
+        assert_eq!(preview(&set, raw, &scope).unwrap().applied_rule_ids, ["r"]);
+        assert!(!run(set.rules[0].clone(), raw).1);
+        let mut r = literal(RulePart::ResponseFirstLine, "200 OK", "201 Made");
+        for condition in ["req.len eq 0", "not req.method eq GET"] {
+            r.condition = Some(condition.into());
+            assert!(!run(r.clone(), b"HTTP/1.1 200 OK\r\n\r\n").1, "{condition}");
+        }
+    }
+
+    #[test]
+    fn response_conditions_ask_for_the_request_body() {
+        let mut r = literal(RulePart::ResponseBody, "a", "b");
+        let hook = |r: &Rule| RuleSetHook::new(RuleSet::new(vec![r.clone()])).unwrap();
+        assert!(!hook(&r).wants_request_body());
+        r.condition = Some("resp.status eq 200 and not req.body cont x".into());
+        assert!(hook(&r).wants_request_body() && !hook(&r).wants_requests());
     }
 }

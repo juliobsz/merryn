@@ -55,6 +55,9 @@ pub struct HookContext {
     /// header does not reroute it.
     pub host: String,
     pub port: u16,
+    /// Authority as recorded with the exchange; keeps an explicit default
+    /// port.
+    pub authority: String,
 }
 
 pub type HookFuture<'a> = Pin<Box<dyn Future<Output = HookAction> + Send + 'a>>;
@@ -67,6 +70,12 @@ pub trait ProxyHooks: Send + Sync {
     /// Whether `on_request` should run (buffering requests costs memory).
     fn wants_requests(&self) -> bool {
         true
+    }
+
+    /// Whether `on_response` reads the request's body, which is otherwise
+    /// only kept for hooks that want requests.
+    fn wants_request_body(&self) -> bool {
+        false
     }
 
     /// Whether `on_response` should run.

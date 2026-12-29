@@ -5,6 +5,7 @@
 //! with `decide`. The proxy hook waits on a one-shot decision for each item.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -18,6 +19,10 @@ use crate::project::{ExchangeId, MessageDirection};
 use crate::tools::query::{LiveView, Query};
 
 const EVENT_CAPACITY: usize = 128;
+
+/// Unique across queues: an editor that outlives a project must not take a
+/// message of the next one for the message it shows.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A message paused by the interceptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +88,6 @@ struct State {
     max_pending: usize,
     full_behavior: FullBehavior,
     timeout: Option<Duration>,
-    next_id: u64,
     pending: HashMap<u64, Entry>,
     response_for: HashSet<ExchangeId>,
 }
@@ -133,7 +137,6 @@ impl InterceptQueue {
                 max_pending: max_pending.max(1),
                 full_behavior: FullBehavior::PassThrough,
                 timeout: None,
-                next_id: 1,
                 pending: HashMap::new(),
                 response_for: HashSet::new(),
             }),
@@ -216,6 +219,7 @@ impl InterceptQueue {
     /// Rules behind `scope` terms of the filter.
     pub fn set_scope(&self, scope: ScopeRules) {
         self.lock().scope = scope;
+        self.capacity.notify_waiters();
     }
 
     pub fn filter(&self) -> Option<String> {
@@ -316,19 +320,17 @@ impl InterceptQueue {
     }
 
     /// Keeps one row per held message: dropping the hook future (client gone,
-    /// listener stopped) or an auto-forward timeout removes it.
+    /// listener stopped) or an auto-forward timeout removes it. The filter
+    /// sees `request` and `response` as received, not the shown `message`.
     async fn pause(
         &self,
         ctx: &HookContext,
         request: &ParsedRequest,
+        response: Option<&ParsedResponse>,
         message: InterceptMessage,
         requested: bool,
     ) -> Option<Decision> {
         let direction = message.direction();
-        let response = match &message {
-            InterceptMessage::Request(_) => None,
-            InterceptMessage::Response(response) => Some(response),
-        };
         let (rx, waiting) = loop {
             // Created before the check, so a release in between still wakes it.
             let released = self.capacity.notified();
@@ -354,8 +356,7 @@ impl InterceptQueue {
                     return None;
                 }
                 if state.pending.len() < state.max_pending {
-                    let id = state.next_id;
-                    state.next_id += 1;
+                    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                     let (tx, rx) = oneshot::channel();
                     let item = PendingItem {
                         id,
@@ -402,6 +403,14 @@ impl ProxyHooks for InterceptQueue {
     fn wants_responses(&self) -> bool {
         self.responses_enabled()
     }
+    fn wants_request_body(&self) -> bool {
+        let state = self.lock();
+        state.responses
+            && state
+                .filter
+                .as_ref()
+                .is_some_and(|(_, q)| q.reads_request_body())
+    }
     fn wants_response_to(&self, ctx: &HookContext) -> bool {
         let state = self.lock();
         state.responses || state.response_for.contains(&ctx.exchange_id)
@@ -418,7 +427,7 @@ impl ProxyHooks for InterceptQueue {
             let mut shown = request.clone();
             decode_in_place(&mut shown.headers, &mut shown.body);
             let Some(decision) = self
-                .pause(ctx, request, InterceptMessage::Request(shown), false)
+                .pause(ctx, request, None, InterceptMessage::Request(shown), false)
                 .await
             else {
                 return HookAction::Continue;
@@ -446,7 +455,13 @@ impl ProxyHooks for InterceptQueue {
             let mut shown = response.clone();
             decode_in_place(&mut shown.headers, &mut shown.body);
             let Some(decision) = self
-                .pause(ctx, request, InterceptMessage::Response(shown), requested)
+                .pause(
+                    ctx,
+                    request,
+                    Some(response),
+                    InterceptMessage::Response(shown),
+                    requested,
+                )
                 .await
             else {
                 return HookAction::Continue;
@@ -484,6 +499,7 @@ mod tests {
             scheme: "http",
             host: "example.test".into(),
             port: 80,
+            authority: "example.test".into(),
         }
     }
 
@@ -618,5 +634,88 @@ mod tests {
         assert_eq!(queue.pending().len(), 1);
         queue.forward_all();
         held.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn response_filters_see_the_original_encoding_headers() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gz.write_all(b"a needle").unwrap();
+        let mut raw = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        raw.extend(gz.finish().unwrap());
+        let queue = InterceptQueue::new(2);
+        queue.set_responses(true);
+        let (ctx, request) = (
+            context(),
+            ParsedRequest::parse(b"GET / HTTP/1.1\r\n\r\n").unwrap(),
+        );
+        for filter in [
+            "resp.header[\"content-encoding\"] eq gzip",
+            "resp.body cont needle",
+        ] {
+            queue.set_filter(filter).unwrap();
+            let mut response = ParsedResponse::parse(&raw).unwrap();
+            tokio::select! {
+                biased;
+                _ = queue.on_response(&ctx, &request, &mut response) => panic!("not held: {filter}"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        assert!(!queue.wants_request_body());
+        queue.set_filter("req.body cont x").unwrap();
+        assert!(queue.wants_request_body() && !queue.wants_requests());
+    }
+
+    #[tokio::test]
+    async fn a_changed_scope_lets_excluded_messages_go() {
+        let rules = |pattern: &str| {
+            ScopeRules::new(vec![crate::ScopeRule {
+                id: crate::ScopeRuleId(1),
+                kind: crate::ScopeKind::In,
+                pattern: crate::ScopePattern::parse(pattern).unwrap(),
+                created_at_ms: 0,
+            }])
+        };
+        let queue = Arc::new(InterceptQueue::new(1));
+        queue.set_requests(true);
+        queue.set_full_behavior(FullBehavior::Wait);
+        queue.set_scope(rules("example.test"));
+        queue.set_filter("scope eq in").unwrap();
+        let held = hold(&queue, b"GET /held HTTP/1.1\r\n\r\n").await;
+        let waiting = hold(&queue, b"GET /a HTTP/1.1\r\n\r\n").await;
+        assert!(!waiting.is_finished());
+        queue.set_scope(rules("other.test"));
+        let done = tokio::time::timeout(Duration::from_secs(2), waiting).await;
+        assert_eq!(done.expect("still waiting").unwrap(), HookAction::Continue);
+        queue.forward_all();
+        held.await.unwrap();
+    }
+
+    #[test]
+    fn an_explicit_default_port_matches_as_in_history() {
+        let request = ParsedRequest::parse(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let query = Query::compile("req.port eq 80").unwrap();
+        for (authority, matches) in [("example.test:80", true), ("example.test", false)] {
+            let ctx = HookContext {
+                authority: authority.into(),
+                ..context()
+            };
+            let view = LiveView::new(Some(&ctx), Some(&request), None, &ScopeRules::default());
+            assert_eq!(query.matches_live(view), matches, "{authority}");
+        }
+    }
+
+    #[tokio::test]
+    async fn held_ids_differ_between_queues() {
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let queue = Arc::new(InterceptQueue::new(1));
+            queue.set_requests(true);
+            let task = hold(&queue, b"GET / HTTP/1.1\r\n\r\n").await;
+            ids.push(queue.pending()[0].id);
+            queue.forward_all();
+            task.await.unwrap();
+        }
+        assert_ne!(ids[0], ids[1]);
     }
 }
