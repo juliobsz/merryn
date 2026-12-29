@@ -386,6 +386,29 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             });
             h.settle();
             h.cx.update(|cx| assert!(!results.read(cx).data.store.is_empty()));
+            h.cx.update_window(h.window, |_, window, cx| {
+                scanner.update(cx, |page, cx| {
+                    page.active_tab = 1;
+                    page.active_request.update(cx, |editor, cx| {
+                        editor.set_value(
+                            "GET /search?q=baseline HTTP/1.1\r\nHost: api.example.test\r\n\r\n",
+                            window,
+                            cx,
+                        )
+                    });
+                    page.active_url.update(cx, |input, cx| {
+                        input.set_value("https://api.example.test/search", window, cx)
+                    });
+                    page.active_parameter
+                        .update(cx, |input, cx| input.set_value("q", window, cx));
+                    page.active_payloads.update(cx, |editor, cx| {
+                        editor.set_value("merryn-probe\n'\n<probe>", window, cx)
+                    });
+                });
+            })
+            .unwrap();
+            h.settle();
+            h.capture("scanner-active");
         }
         PageId::Findings => {
             let results = h.cx.update(AppState::results);

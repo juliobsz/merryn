@@ -13,7 +13,13 @@ use gpui_kit::{
     WindowOptions, px, size,
     test::{TestAppContextExt, TestWindowExt},
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 use workbench_core::{MemoryCredentialStore, tools::findings::Status};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -259,6 +265,90 @@ async fn live_policy_review_follows_proxy_events(cx: &mut TestAppContext) {
         app.read(cx).core.listener_state().is_stopped()
     })
     .await;
+}
+
+#[gpui_kit::test]
+async fn active_scan_runs_payloads_against_loopback(cx: &mut TestAppContext) {
+    let fixture = Fixture::new("active-loopback", 0);
+    let ui = Ui::open(cx, &fixture).await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = [0_u8; 8192];
+            let size = stream.read(&mut raw).unwrap();
+            let request = String::from_utf8_lossy(&raw[..size]);
+            let (status, body) = if request.starts_with("GET /?q=baseline") {
+                (200, "ok")
+            } else if request.contains("merryn-probe") {
+                (500, "SQL syntax error: merryn-probe")
+            } else {
+                (200, "different")
+            };
+            let response = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let page = ui.show::<ScannerPage>(PageId::Scanner, cx);
+    cx.update_window(ui.window, |_, w, cx| {
+        page.update(cx, |page, cx| {
+            page.active_tab = 1;
+            page.active_request.update(cx, |editor, cx| {
+                editor.set_value(
+                    format!("GET /?q=baseline HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+                    w,
+                    cx,
+                )
+            });
+            page.active_url.update(cx, |input, cx| {
+                input.set_value(format!("http://127.0.0.1:{port}/"), w, cx)
+            });
+            page.active_parameter
+                .update(cx, |input, cx| input.set_value("q", w, cx));
+            page.active_payloads.update(cx, |editor, cx| {
+                editor.set_value("merryn-probe\nplain", w, cx)
+            });
+        });
+    })
+    .unwrap();
+    ui.app.update(cx, |app, cx| {
+        app.start_active_scan(
+            format!("GET /?q=baseline HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+            format!("http://127.0.0.1:{port}/"),
+            workbench_core::tools::active::InsertionPoint::QueryParameter("q".into()),
+            vec!["merryn-probe".into(), "plain".into()],
+            cx,
+        )
+        .unwrap();
+    });
+    let app = ui.app.clone();
+    cx.wait_for(ui.window, WAIT, move |_, cx| {
+        app.read(cx)
+            .tools
+            .active_scan
+            .run
+            .as_ref()
+            .is_some_and(|run| {
+                let run = run.lock().unwrap();
+                run.completed == 2 && run.task_id.is_some()
+            })
+    })
+    .await;
+    ui.app.read_with(cx, |app, _| {
+        let run = app.tools.active_scan.run.as_ref().unwrap().lock().unwrap();
+        assert_eq!(run.completed, 2);
+        assert!(run.findings.iter().any(|finding| {
+            finding.check == workbench_core::tools::active::CheckKind::StatusChange
+        }));
+        assert!(run.findings.iter().any(|finding| {
+            finding.check == workbench_core::tools::active::CheckKind::ErrorDisclosure
+        }));
+    });
+    server.join().unwrap();
 }
 
 #[gpui_kit::test]
