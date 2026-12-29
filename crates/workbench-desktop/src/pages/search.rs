@@ -317,7 +317,13 @@ impl Render for SearchPage {
                     p.scanned,
                     p.total,
                     format_bytes(p.body_bytes)
-                )),
+                ))
+                .when(p.cut_bodies > 0, |row| {
+                    row.child(format!(
+                        "   ·   {} compressed bodies searched in part",
+                        p.cut_bodies
+                    ))
+                }),
         )
         .child(
             v_resizable("search-split")

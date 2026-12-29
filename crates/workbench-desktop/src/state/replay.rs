@@ -461,7 +461,18 @@ pub fn prepare_request(
     if settings.auto_content_length {
         request.fix_content_length();
     }
+    // Cleartext origins speak HTTP/1.1.
+    if request.version.starts_with("HTTP/2") && !target.tls {
+        request.version = "HTTP/1.1".into();
+    }
     Ok(request.to_bytes())
+}
+
+/// Whether a prepared request goes out as HTTP/2: its request line says so
+/// (as in requests captured over HTTP/2) and nothing must be sent verbatim.
+/// An origin without HTTP/2 gets HTTP/1.1.
+fn speaks_http2(target: &Target, wire: &[u8], raw: bool) -> bool {
+    !raw && target.tls && ParsedRequest::parse(wire).is_ok_and(|r| r.version.starts_with("HTTP/2"))
 }
 
 /// URL of a request sent to `target`.
@@ -585,6 +596,10 @@ pub fn next_redirect(target: &Target, wire: &[u8], response: &[u8]) -> Option<(T
     }
     request.target = next[Position::BeforePath..Position::AfterQuery].to_string();
     request.headers.set("Host", authority(&next_target));
+    // Cleartext origins speak HTTP/1.1.
+    if !tls && request.version.starts_with("HTTP/2") {
+        request.version = "HTTP/1.1".into();
+    }
     if !same_host {
         request.headers.remove("cookie");
         request.headers.remove("authorization");
@@ -947,7 +962,10 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<String, CurlImportError> {
         let parsed = curl::parse_curl(command).map_err(|err| describe_curl_error(&err, command))?;
-        let request = editor_text(&String::from_utf8_lossy(&parsed.raw));
+        let mut request = editor_text(&String::from_utf8_lossy(&parsed.raw));
+        if parsed.http_version == "HTTP/2" {
+            request = request.replacen(" HTTP/1.1\n", " HTTP/2\n", 1);
+        }
         let target = TargetSpec {
             tls: parsed.target.tls,
             host: parsed.target.host.clone(),
@@ -1366,12 +1384,15 @@ impl AppState {
             let mut hops = Vec::new();
             let (mut target, mut wire) = (target, wire);
             let result = loop {
+                let http2 = speaks_http2(&target, &wire, settings.raw);
                 let request = OutboundRequest {
                     target: target.clone(),
                     raw: wire.clone(),
                     source: RequestSource::Replay,
                     options: SendOptions {
-                        raw: true,
+                        raw: !http2,
+                        http2,
+                        fix_content_length: settings.auto_content_length,
                         timeout: SEND_TIMEOUT,
                         ..SendOptions::default()
                     },
@@ -1572,6 +1593,32 @@ mod tests {
         let req = ParsedRequest::parse(&wire).unwrap();
         assert_eq!(req.headers.get("content-length"), Some("1"));
         assert!(prepare_request(b"  \n", SendSettings::default(), &target()).is_err());
+    }
+
+    #[test]
+    fn http2_requests_use_http2_only_over_tls_and_never_raw() {
+        let text = b"GET / HTTP/2\nAccept: */*\n\n";
+        let secure = Target::new("a.test", 443, true);
+        let wire = prepare_request(text, SendSettings::default(), &secure).unwrap();
+        assert!(super::speaks_http2(&secure, &wire, false));
+        assert!(!super::speaks_http2(&secure, &wire, true));
+        let plain = Target::new("a.test", 80, false);
+        let wire = prepare_request(text, SendSettings::default(), &plain).unwrap();
+        assert!(wire.starts_with(b"GET / HTTP/1.1\r\n"));
+        assert!(!super::speaks_http2(&plain, &wire, false));
+    }
+
+    #[test]
+    fn a_redirect_to_cleartext_leaves_http2() {
+        let secure = Target::new("a.test", 443, true);
+        let next = |to: &str| {
+            let response = format!("HTTP/2 302\r\nlocation: {to}\r\n\r\n");
+            super::next_redirect(&secure, b"GET / HTTP/2\r\n\r\n", response.as_bytes())
+                .unwrap()
+                .1
+        };
+        assert!(next("http://a.test/x").starts_with(b"GET /x HTTP/1.1\r\n"));
+        assert!(next("https://a.test/x").starts_with(b"GET /x HTTP/2\r\n"));
     }
 
     #[test]

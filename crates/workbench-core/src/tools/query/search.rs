@@ -1,8 +1,12 @@
-use super::{ReadError, Side, changed_body, check, compile_pattern, head};
+use super::{ReadError, Side, changed_body, check, compile_pattern, encoding_headers, head};
 use crate::{
     ExchangeId, ListOrder, ProjectError, ProjectReader,
     body_search::MAX_SEARCH_QUERY_BYTES,
     browse::{BODY_WINDOW_LEN, DEFAULT_PAGE_SIZE},
+    net::{
+        HeaderList,
+        encoding::{MAX_DECODED, decode_body},
+    },
 };
 use regex::bytes::Regex;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -28,7 +32,7 @@ pub struct Hit {
     pub exchange_id: ExchangeId,
     pub side: Side,
     pub part: Part,
-    /// Byte offset in the original body or reconstructed head.
+    /// Byte offset in the decoded body or reconstructed head.
     pub offset: u64,
     pub length: usize,
     /// Lossy UTF-8, with bounded context and at most 160 matched bytes.
@@ -42,6 +46,9 @@ pub struct Progress {
     pub total: usize,
     pub scanned: usize,
     pub body_bytes: u64,
+    /// Compressed bodies searched only up to the decoding limit or the point
+    /// where they stop decoding.
+    pub cut_bodies: usize,
     pub hits: u64,
 }
 
@@ -124,7 +131,12 @@ impl GlobalSearch {
                     if self.options.part != Some(Part::Headers)
                         && let Some(body) = &rev.body
                     {
-                        scan.body(reader, row.id, side, body)?;
+                        let headers = encoding_headers(&rev.headers);
+                        if headers.is_empty()
+                            || !scan.decoded(reader, row.id, side, body, &headers)?
+                        {
+                            scan.body(reader, row.id, side, body)?;
+                        }
                     }
                 }
                 scan.progress.scanned += 1;
@@ -158,6 +170,44 @@ impl Scan<'_> {
     fn update(&mut self) -> Result<(), ReadError> {
         (self.emit)(SearchEvent::Progress(self.progress));
         check(self.cancel)
+    }
+
+    /// Searches a compressed body as text. Offsets count decoded bytes.
+    /// Returns false if it does not decode, to search it as stored.
+    fn decoded(
+        &mut self,
+        reader: &ProjectReader,
+        id: ExchangeId,
+        side: Side,
+        body: &crate::BodyMeta,
+        headers: &HeaderList,
+    ) -> Result<bool, ReadError> {
+        if body.committed_len > MAX_DECODED as u64 {
+            return Ok(false);
+        }
+        let mut data = Vec::new();
+        while (data.len() as u64) < body.committed_len {
+            check(self.cancel)?;
+            let n = (body.committed_len as usize - data.len()).min(BODY_WINDOW_LEN);
+            let range = reader.read_body_range(body.id, data.len() as u64, n)?;
+            if range.bytes.len() != n {
+                return Err(changed_body());
+            }
+            data.extend(range.bytes);
+        }
+        let Some(text) = decode_body(headers, &data) else {
+            return Ok(false);
+        };
+        self.progress.body_bytes += body.committed_len;
+        self.update()?;
+        self.progress.cut_bodies += usize::from(!text.complete);
+        // The end of a cut body is not where the text ends.
+        let window = Window {
+            boundary: (!text.complete).then_some(u64::MAX),
+            ..Window::default()
+        };
+        self.matches(id, side, Part::Body, &text.bytes, window)?;
+        Ok(true)
     }
 
     fn body(

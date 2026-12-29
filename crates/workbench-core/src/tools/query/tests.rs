@@ -165,6 +165,14 @@ fn request() -> NewRequest {
 const JSON: &[u8] = br#"{"user":{"name":"A B"}}"#;
 
 fn setup(dir: &Dir, response: &[u8]) -> (WorkbenchCore, ProjectReader) {
+    setup_with(dir, response, None)
+}
+
+fn setup_with(
+    dir: &Dir,
+    response: &[u8],
+    encoding: Option<&str>,
+) -> (WorkbenchCore, ProjectReader) {
     let mut core = WorkbenchCore::new();
     let info = core.create_project(dir.path()).unwrap();
     core.add_scope_rule(&info.id, ScopeKind::In, "example.test/api/")
@@ -193,10 +201,13 @@ fn setup(dir: &Dir, response: &[u8]) -> (WorkbenchCore, ProjectReader) {
                 status_code: 201,
                 reason_phrase: Some("Created".into()),
                 protocol_version: "HTTP/1.1".into(),
-                headers: vec![
+                headers: [
                     HeaderField::text("Content-Type", "Application/JSON; charset=utf-8"),
                     HeaderField::text("Set-Cookie", "foo=c; Path=/"),
-                ],
+                ]
+                .into_iter()
+                .chain(encoding.map(|e| HeaderField::text("Content-Encoding", e)))
+                .collect(),
                 fidelity: HeaderFidelity::ParsedFields,
                 recorded_at_ms: 2,
                 body: body(),
@@ -627,5 +638,45 @@ fn column_configuration_rejects_bad_extractions() {
             }])
             .is_err()
         );
+    }
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    gz.write_all(data).unwrap();
+    gz.finish().unwrap()
+}
+
+#[test]
+fn body_limit_counts_decoded_bytes() {
+    let dir = Dir::new();
+    let text = [&[b'a'; 96][..], b"TAIL", b"BEYOND"].concat();
+    let (_core, reader) = setup_with(&dir, &gzip(&text), Some("gzip"));
+    let stop = AtomicBool::new(false);
+    for (input, rows) in [("resp.body cont TAIL", 1), ("resp.body cont BEYOND", 0)] {
+        let page = Query::compile(input).unwrap();
+        let page = page.page(&reader, None, 1, 100, &stop).unwrap();
+        assert_eq!(page.rows.len(), rows, "{input}");
+    }
+}
+
+#[test]
+fn search_reports_bodies_it_could_not_decode_completely() {
+    let dir = Dir::new();
+    let whole = gzip(&[b'a'; 1000]);
+    let (_core, reader) = setup_with(&dir, &whole[..whole.len() - 100], Some("gzip"));
+    let opts = SearchOptions {
+        part: Some(Part::Body),
+        side: Some(Side::Response),
+        regex: true,
+        case_sensitive: true,
+    };
+    for (pattern, hits) in [("^aaa", 1), ("a$", 0)] {
+        let p = GlobalSearch::new(pattern, opts)
+            .unwrap()
+            .run(&reader, &AtomicBool::new(false), |_| {})
+            .unwrap();
+        assert_eq!((p.hits, p.cut_bodies), (hits, 1), "{pattern}");
     }
 }

@@ -439,6 +439,86 @@ fn hook_edits_are_forwarded_and_stored_as_derived_revisions() {
     env.core.stop_capture().unwrap();
 }
 
+/// Marks responses to requests whose body says so, without editing requests,
+/// and removes the length of HEAD responses.
+struct ResponseOnlyHook;
+
+impl ProxyHooks for ResponseOnlyHook {
+    fn name(&self) -> &str {
+        "test-response-only"
+    }
+    fn wants_requests(&self) -> bool {
+        false
+    }
+    fn wants_request_body(&self) -> bool {
+        true
+    }
+    fn on_response<'a>(
+        &'a self,
+        _ctx: &'a HookContext,
+        request: &'a ParsedRequest,
+        response: &'a mut ParsedResponse,
+    ) -> HookFuture<'a> {
+        Box::pin(async move {
+            if request.method == "HEAD" {
+                response.headers.remove("content-length");
+            }
+            if request.body == b"needle" {
+                response.headers.set("X-Matched", "1");
+            }
+            HookAction::Continue
+        })
+    }
+}
+
+#[test]
+fn response_hooks_can_read_the_request_body_and_remove_a_head_length() {
+    let mut env = Env::new("hook-response-only");
+    let origin = Origin::plain();
+    let addr = origin.addr;
+    let listener = env
+        .core
+        .start_capture(CaptureConfig::loopback(0))
+        .unwrap()
+        .bind_addr;
+    env.core
+        .engine()
+        .unwrap()
+        .register_hook(Arc::new(ResponseOnlyHook));
+    let reply = proxy_request(
+        listener,
+        &format!(
+            "POST http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 6\r\nConnection: close\r\n\r\nneedle"
+        ),
+    );
+    assert_eq!(header(&reply.head, "x-matched").as_deref(), Some("1"));
+    assert_eq!(origin.seen()[0].body, b"needle");
+
+    let bare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = bare.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = bare.accept().unwrap();
+        read_head(&mut stream).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let mut client = connect(listener);
+    write!(
+        client,
+        "HEAD http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_head(&mut client).unwrap();
+    assert_ne!(
+        header(&head, "content-length").as_deref(),
+        Some("1234"),
+        "{head}"
+    );
+    server.join().unwrap();
+    env.core.stop_capture().unwrap();
+}
+
 /// Holds every request until its future is dropped.
 struct PauseHook {
     entered: Mutex<mpsc::Sender<()>>,

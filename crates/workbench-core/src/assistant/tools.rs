@@ -16,7 +16,7 @@ use crate::{
     ProjectReader, is_sensitive_header,
     net::{
         HeaderList, OutboundRequest, ParsedRequest, ParsedResponse, RequestSender, RequestSource,
-        SendOptions, Target,
+        SendOptions, Target, encoding::decode_available,
     },
     tools::{
         findings::{Finding, FindingStore},
@@ -444,7 +444,16 @@ fn body(r: &ProjectReader, m: &MessageRevision, cap: usize) -> Result<(Vec<u8>, 
 }
 
 fn message(r: &ProjectReader, m: &MessageRevision, model: bool) -> Result<Value, String> {
-    let (bytes, partial) = body(r, m, if model { MODEL_BODY } else { MAX_BODY })?;
+    let (mut bytes, mut partial) = body(r, m, MAX_BODY)?;
+    if model {
+        // Models read text; REST clients get the stored bytes and headers.
+        let mut encoding = query::encoding_headers(&m.headers);
+        if let Some(whole) = decode_available(&mut encoding, &mut bytes) {
+            partial |= !whole;
+        }
+        partial |= bytes.len() > MODEL_BODY;
+        bytes.truncate(MODEL_BODY);
+    }
     let headers = m
         .headers
         .iter()
@@ -504,14 +513,17 @@ fn scan(
         headers: headers(&d.request),
         body: vec![],
     };
-    let (body, partial) = body(r, &m, passive::MAX_BODY)?;
-    let resp = ParsedResponse {
+    let (body, mut partial) = body(r, &m, passive::MAX_BODY)?;
+    let mut resp = ParsedResponse {
         headers: headers(&m),
         version: m.protocol_version,
         status: m.status_code.ok_or("no status")?,
         reason: m.reason_phrase.unwrap_or_default(),
         body,
     };
+    if let Some(whole) = decode_available(&mut resp.headers, &mut resp.body) {
+        partial |= !whole;
+    }
     let mut exchange =
         passive::Exchange::new(id, s.started_at_ms, &url, &req, &resp).map_err(error)?;
     if partial {

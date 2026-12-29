@@ -64,6 +64,7 @@ impl AppState {
                 self.scope.load_error = Some(format!("Could not read scope rules: {err}"));
             }
         }
+        self.share_scope();
     }
 
     fn scope_project(&mut self) -> Option<ProjectId> {

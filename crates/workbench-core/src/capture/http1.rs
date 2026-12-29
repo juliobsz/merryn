@@ -1025,8 +1025,9 @@ async fn forward_started(
         && method == Method::GET
         && websocket_upgrade(&req_parts.headers);
     let hooks: HookList = ctx.engine.hooks();
-    let want_request_hooks = hooks.iter().any(|(_, h)| h.wants_requests());
-    let want_response_hooks = hooks.iter().any(|(_, h)| h.wants_responses());
+    let buffer_request = hooks
+        .iter()
+        .any(|(_, h)| h.wants_requests() || h.wants_request_body());
     let hook_ctx = HookContext {
         listener_id: ctx.listener_id,
         exchange_id: started.exchange_id,
@@ -1034,6 +1035,7 @@ async fn forward_started(
         scheme: target.scheme,
         host: target.connect_host.clone(),
         port: target.connect_port,
+        authority: target.authority_display.clone(),
     };
 
     // Start recording (and relaying) the request body.
@@ -1059,7 +1061,7 @@ async fn forward_started(
     let mut sent_headers = copy_end_to_end_headers(&req_parts.headers, req_has_te);
     let mut sent_request: Option<ParsedRequest> = None;
     let mut req_pump_handle = req_pump_handle;
-    let upstream_body = if want_request_hooks {
+    let upstream_body = if buffer_request {
         let buffered = match req_rx {
             Some(rx) => buffer_channel(rx, HOOK_BODY_LIMIT).await,
             None => Buffered::Complete(Vec::new()),
@@ -1465,6 +1467,17 @@ async fn forward_started(
     // Response hooks: buffer the body (recording it), run hooks, then
     // finish the exchange and forward the (possibly edited) response.
     let mut prefix = Vec::new();
+    let event_stream = resp_parts
+        .headers
+        .get(hyper::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        });
+    let want_response_hooks =
+        !event_stream && hooks.iter().any(|(_, h)| h.wants_response_to(&hook_ctx));
     if want_response_hooks {
         let mut complete = true;
         if let Some(body_id) = started_resp.body_id {
@@ -1615,8 +1628,16 @@ async fn forward_started(
                 .await;
             if run.applied_by.is_some() {
                 let status = StatusCode::from_u16(draft.status).unwrap_or(resp_status);
-                let headers =
+                let mut headers =
                     edited_headers(&draft.headers, draft.body.len(), !resp_cannot_have_body);
+                // A HEAD or 304 length describes the body that was not sent.
+                if resp_cannot_have_body
+                    && draft.body.is_empty()
+                    && let Some(length) = draft.headers.get("content-length")
+                    && let Ok(length) = HeaderValue::from_str(length)
+                {
+                    headers.insert(CONTENT_LENGTH, length);
+                }
                 let mut response = respond(
                     status,
                     headers,

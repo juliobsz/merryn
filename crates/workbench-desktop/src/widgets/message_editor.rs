@@ -24,6 +24,8 @@ use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use workbench_core::net::{HeaderList, encoding::decode_body};
+
 use super::hex_view::HexView;
 use super::kv_table::KvTable;
 use super::pretty::{self, ContentKind};
@@ -101,9 +103,27 @@ impl HttpMessage {
         }
     }
 
-    /// The message as raw HTTP/1.1 text, body decoded lossily.
-    #[allow(dead_code)]
-    pub fn raw_text(&self) -> String {
+    /// The body without its `Content-Encoding`, and a footer note about it.
+    pub(crate) fn decoded_body(&self) -> Option<(Vec<u8>, String)> {
+        let headers = HeaderList(
+            self.headers
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("content-encoding"))
+                .cloned()
+                .collect(),
+        );
+        let decoded = decode_body(&headers, self.body_bytes())?;
+        let note = format!(
+            "{} decoded to {}{}",
+            headers.get("content-encoding").unwrap_or_default(),
+            format_bytes(decoded.bytes.len() as u64),
+            if decoded.complete { "" } else { ", cut" }
+        );
+        Some((decoded.bytes, note))
+    }
+
+    /// The message as raw HTTP/1.1 text with `body`, decoded lossily.
+    fn raw_text_with(&self, body: &[u8]) -> String {
         let mut out = self.start_line.clone();
         out.push('\n');
         for (name, value) in &self.headers {
@@ -113,7 +133,7 @@ impl HttpMessage {
             out.push('\n');
         }
         out.push('\n');
-        out.push_str(&String::from_utf8_lossy(self.body_bytes()));
+        out.push_str(&String::from_utf8_lossy(body));
         out
     }
 }
@@ -146,6 +166,11 @@ pub struct MessageEditor {
     editable: bool,
     tab: EditorTab,
     message: Option<HttpMessage>,
+    /// What the page last set. Compared instead of `message`, which follows
+    /// the user's edits, so a re-render never discards them.
+    source: Option<HttpMessage>,
+    /// Set when the shown body was content-decoded, e.g. "gzip decoded".
+    decoded: Option<String>,
     kind: ContentKind,
     raw: Entity<EditorState>,
     pretty: Entity<EditorState>,
@@ -208,6 +233,8 @@ impl MessageEditor {
                 EditorTab::Pretty
             },
             message: None,
+            source: None,
+            decoded: None,
             kind: ContentKind::Empty,
             raw,
             pretty,
@@ -238,6 +265,13 @@ impl MessageEditor {
         self.views_from_raw(&text, window, cx);
     }
 
+    /// Forgets the shown message, so the next [`Self::set_message`] applies
+    /// even if it looks the same (a different message with equal bytes).
+    pub fn forget(&mut self) {
+        self.source = None;
+        self.message = None;
+    }
+
     /// Rebuilds the Pretty, Hex and Headers tabs from the Raw text.
     fn views_from_raw(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let message = HttpMessage::from_raw(text);
@@ -261,6 +295,7 @@ impl MessageEditor {
             cx,
         );
         self.kind = kind;
+        self.decoded = None;
         self.message = Some(message);
         cx.notify();
     }
@@ -332,13 +367,21 @@ impl MessageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.message == message {
+        if self.source == message {
             return;
         }
+        self.source = message.clone();
+        self.decoded = None;
         let (raw, pretty_text, kind, headers) = match &message {
             Some(m) => {
-                let kind = pretty::detect(m.header("content-type"), m.body_bytes());
-                let text = String::from_utf8_lossy(m.body_bytes());
+                // Text tabs show the decoded body, Hex the stored bytes.
+                let decoded = m.decoded_body();
+                self.decoded = decoded.as_ref().map(|(_, note)| note.clone());
+                let body = decoded
+                    .as_ref()
+                    .map_or(m.body_bytes(), |(bytes, _)| bytes.as_slice());
+                let kind = pretty::detect(m.header("content-type"), body);
+                let text = String::from_utf8_lossy(body);
                 let pretty_text = match kind {
                     ContentKind::Binary => "Binary body: see the Hex tab.".to_string(),
                     ContentKind::Empty => String::new(),
@@ -349,7 +392,7 @@ impl MessageEditor {
                     .iter()
                     .map(|(n, v)| (n.clone().into(), v.clone().into()))
                     .collect();
-                (m.raw_text(), pretty_text, kind, headers)
+                (m.raw_text_with(body), pretty_text, kind, headers)
             }
             None => (String::new(), String::new(), ContentKind::Empty, Vec::new()),
         };
@@ -427,6 +470,7 @@ impl MessageEditor {
                 }
             }
         }
+        parts.extend(self.decoded.clone());
         parts.push(format!("{} headers", message.headers.len()));
         if let Some(note) = &message.note {
             parts.push(note.clone());
@@ -575,5 +619,32 @@ impl Render for MessageEditor {
                         .child(div().truncate().child(footer)),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HttpMessage, MessageBody};
+    use std::sync::Arc;
+
+    #[test]
+    fn compressed_bodies_show_as_text_and_keep_their_bytes() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gz.write_all(b"{\"a\":1}").unwrap();
+        let body = gz.finish().unwrap();
+        let message = HttpMessage {
+            start_line: "HTTP/1.1 200 OK".into(),
+            headers: vec![("Content-Encoding".into(), "gzip".into())],
+            body: MessageBody::Bytes {
+                total: body.len() as u64,
+                bytes: Arc::new(body.clone()),
+            },
+            note: None,
+        };
+        let (text, note) = message.decoded_body().unwrap();
+        assert_eq!(text, b"{\"a\":1}");
+        assert_eq!(note, "gzip decoded to 7 B");
+        assert_eq!(message.body_bytes(), body);
     }
 }

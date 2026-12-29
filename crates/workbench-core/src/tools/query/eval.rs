@@ -1,7 +1,10 @@
 use super::{Expr, Field, Op, Predicate, Value};
 use crate::{
     Annotation, ExchangeDetail, ExchangeSummary, MessageRevision, ProjectError, ProjectReader,
-    ScopeLabel, ScopeRules, browse::BODY_WINDOW_LEN,
+    ScopeLabel, ScopeRules,
+    browse::BODY_WINDOW_LEN,
+    net::{HeaderList, encoding::decode_body},
+    project::HeaderField,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -70,7 +73,7 @@ pub trait ExchangeView {
         Ok(None)
     }
     fn detail(&mut self) -> Result<&ExchangeDetail, ReadError>;
-    /// Return at most limit bytes. Check cancel between reads.
+    /// Return at most limit bytes, content-decoded where possible. Check cancel between reads.
     fn body(&mut self, side: Side, limit: usize, cancel: &AtomicBool) -> Result<&[u8], ReadError>;
 }
 
@@ -84,6 +87,7 @@ pub struct ReaderView<'a> {
     annotation: Option<Option<Annotation>>,
     detail: Option<ExchangeDetail>,
     bodies: [Vec<u8>; 2],
+    decoded: [Option<Vec<u8>>; 2],
 }
 
 impl<'a> ReaderView<'a> {
@@ -101,6 +105,7 @@ impl<'a> ReaderView<'a> {
             annotation: None,
             detail: None,
             bodies: Default::default(),
+            decoded: Default::default(),
         }
     }
 }
@@ -136,8 +141,19 @@ impl ExchangeView for ReaderView<'_> {
         let Some(body) = side.revision(self.detail()?).and_then(|r| r.body.as_ref()) else {
             return Ok(&[]);
         };
-        let id = body.id;
-        let end = limit.min(usize::try_from(body.committed_len).unwrap_or(usize::MAX));
+        let (id, committed) = (body.id, body.committed_len);
+        let headers = side
+            .revision(self.detail.as_ref().expect("read above"))
+            .map(|r| encoding_headers(&r.headers))
+            .unwrap_or_default();
+        // The limit counts decoded bytes, and framing can make a compressed
+        // body slightly longer than its text.
+        let stored = if headers.is_empty() {
+            limit
+        } else {
+            limit.saturating_add(limit / 16 + 4096)
+        };
+        let end = stored.min(usize::try_from(committed).unwrap_or(usize::MAX));
         let out = &mut self.bodies[side as usize];
         while out.len() < end {
             check(cancel)?;
@@ -148,8 +164,31 @@ impl ExchangeView for ReaderView<'_> {
             }
             out.extend(range.bytes);
         }
-        Ok(&out[..end])
+        let text = &mut self.decoded[side as usize];
+        if text.is_none() {
+            *text = decode_body(&headers, &out[..end]).map(|d| d.bytes);
+        }
+        match text {
+            Some(text) => Ok(&text[..text.len().min(limit)]),
+            None => Ok(&out[..end.min(limit)]),
+        }
     }
+}
+
+/// The stored headers that say how to decode a body.
+pub(crate) fn encoding_headers(headers: &[HeaderField]) -> HeaderList {
+    HeaderList(
+        headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+            .map(|h| {
+                (
+                    h.name.clone(),
+                    String::from_utf8_lossy(&h.value).into_owned(),
+                )
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn changed_body() -> ReadError {

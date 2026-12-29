@@ -10,6 +10,7 @@
 //! original bytes, so tools can edit structured fields or send raw bytes
 //! exactly as written.
 
+pub mod encoding;
 pub mod message;
 
 use std::fmt;
@@ -96,9 +97,12 @@ pub struct SendOptions {
     /// Send `raw` byte for byte, without fixing `Content-Length`, line
     /// endings or the `Host` header. When false the sender may normalize.
     pub raw: bool,
-    /// Send a normalized HTTP/2 request. Requires h2 ALPN for TLS,
-    /// uses prior knowledge on cleartext. Incompatible with raw mode.
+    /// Send a normalized HTTP/2 request. Over TLS it falls back to HTTP/1.1
+    /// when the origin does not negotiate h2; cleartext uses prior
+    /// knowledge. Incompatible with raw mode.
     pub http2: bool,
+    /// Set `Content-Length` to the body length when normalizing.
+    pub fix_content_length: bool,
     /// Record the exchange in the open project.
     pub record: bool,
     /// Skip upstream certificate validation (on by default for testing tools).
@@ -113,6 +117,7 @@ impl Default for SendOptions {
             timeout: Duration::from_secs(30),
             raw: false,
             http2: false,
+            fix_content_length: true,
             record: true,
             ignore_tls_errors: true,
             max_response_bytes: 32 * 1024 * 1024,

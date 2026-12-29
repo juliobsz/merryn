@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::table::TableDelegate;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -121,7 +122,7 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 /// Sends one absolute-form request through the proxy and returns the
 /// response head and body.
-fn http_via_proxy(
+pub(crate) fn http_via_proxy(
     proxy: SocketAddr,
     method: &str,
     origin: SocketAddr,
@@ -148,7 +149,7 @@ fn http_via_proxy(
 }
 
 /// An HTTP origin that records every request it receives.
-struct Recording {
+pub(crate) struct Recording {
     origin: Origin,
 }
 
@@ -218,7 +219,7 @@ fn write_frame(io: &mut impl Write, opcode: u8, payload: &[u8], mask: bool) {
 }
 
 /// A WebSocket origin that echoes every frame of one connection.
-fn ws_echo_origin() -> SocketAddr {
+pub(crate) fn ws_echo_origin() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -246,7 +247,7 @@ fn ws_echo_origin() -> SocketAddr {
 }
 
 /// Opens a WebSocket through the proxy, exchanges `text` and closes.
-fn websocket_via_proxy(proxy: SocketAddr, origin: SocketAddr, text: &str) -> String {
+pub(crate) fn websocket_via_proxy(proxy: SocketAddr, origin: SocketAddr, text: &str) -> String {
     let mut io = TcpStream::connect_timeout(&proxy, IO_TIMEOUT).unwrap();
     io.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
     write!(
@@ -633,7 +634,7 @@ async fn intercepted_request_is_edited_forwarded_and_recorded_as_modified(cx: &m
         s.intercept.queue.as_ref().unwrap().pending()[0].id
     });
     ui.state.update(cx, |s, cx| {
-        s.intercept.selected = Some(pending_id);
+        s.intercept.selected = Some(crate::state::intercept::HeldId::Http(pending_id));
         cx.notify();
     });
     render(&ui, cx);
@@ -693,6 +694,207 @@ async fn intercepted_request_is_edited_forwarded_and_recorded_as_modified(cx: &m
     });
     ui.state.update(cx, |s, cx| s.toggle_intercept_requests(cx));
     stop_listeners(&ui, cx).await;
+}
+
+/// Waits until one HTTP message is held and selects it.
+async fn hold_one(ui: &Ui, cx: &mut TestAppContext) {
+    until(ui, cx, |s| s.held_http().len() == 1).await;
+    ui.state.update(cx, |s, cx| {
+        let id = s.held_http()[0].id;
+        s.intercept.selected = Some(crate::state::intercept::HeldId::Http(id));
+        cx.notify();
+    });
+    render(ui, cx);
+    render(ui, cx);
+}
+
+/// Editing the request line survives re-renders and tab switches, and
+/// interception keeps working after the CA is created (new engine).
+#[gpui_kit::test]
+async fn intercept_keeps_request_line_edits_and_survives_ca_creation(cx: &mut TestAppContext) {
+    let (ui, _fixture) = create(cx, "e2e-intercept-line").await;
+    let origin = Recording::start();
+    let page = tool_page::<InterceptPage>(&ui, cx, PageId::Intercept);
+    ui.state.update(cx, |s, cx| {
+        s.toggle_intercept_requests(cx);
+        s.create_project_ca(cx)
+    });
+    until(&ui, cx, |s| {
+        matches!(s.snapshot().trust, TrustStatus::Ready { .. }) && !s.core.trust_busy()
+    })
+    .await;
+    let proxy = start_listener(&ui, cx).await;
+    let addr = origin.addr();
+    let client =
+        std::thread::spawn(move || http_via_proxy(proxy, "GET", addr, "/original", "", ""));
+    show(&ui, cx, PageId::Intercept);
+    hold_one(&ui, cx).await;
+    let editor = page.read_with(cx, |p, cx| p.raw_editor_state(cx));
+    let edited = editor
+        .read_with(cx, |e, _| e.value().to_string())
+        .replace("GET /original", "PUT /edited?x=1");
+    cx.update_window(ui.window, |_, w, cx| {
+        editor.update(cx, |e, cx| e.set_value(edited.clone(), w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for _ in 0..3 {
+        ui.state.update(cx, |_, cx| cx.notify());
+        render(&ui, cx);
+    }
+    editor.read_with(cx, |e, _| assert_eq!(e.value().as_ref(), edited));
+    cx.update_window(ui.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("forward-edited", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (head, _) = client.join().unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        origin.requests()[0].starts_with("PUT /edited?x=1 HTTP/1.1"),
+        "{:?}",
+        origin.requests()
+    );
+    stop_listeners(&ui, cx).await;
+}
+
+/// WebSocket messages are held on the Intercept page, edited and dropped.
+#[gpui_kit::test]
+async fn websocket_messages_are_intercepted_from_the_page(cx: &mut TestAppContext) {
+    let (ui, _fixture) = create(cx, "e2e-ws-intercept").await;
+    let origin = ws_echo_origin();
+    let page = tool_page::<InterceptPage>(&ui, cx, PageId::Intercept);
+    ui.state
+        .update(cx, |s, cx| s.set_intercept_websockets(true, cx));
+    let proxy = start_listener(&ui, cx).await;
+    show(&ui, cx, PageId::Intercept);
+    let client = std::thread::spawn(move || websocket_via_proxy(proxy, origin, "ping"));
+    for text in ["pong", "back"] {
+        until(&ui, cx, |s| s.held_websocket().len() == 1).await;
+        ui.state.update(cx, |s, cx| {
+            let id = s.held_websocket()[0].id;
+            s.intercept.selected = Some(crate::state::intercept::HeldId::WebSocket(id));
+            cx.notify();
+        });
+        render(&ui, cx);
+        cx.update_window(ui.window, |_, w, cx| {
+            page.read(cx)
+                .payload
+                .clone()
+                .update(cx, |e, cx| e.set_value(text, w, cx));
+            w.render_frame(cx);
+            w.click("forward-edited", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    ui.state
+        .update(cx, |s, cx| s.set_intercept_websockets(false, cx));
+    assert_eq!(client.join().unwrap(), "back");
+    let history = tool_page::<WebSocketsPage>(&ui, cx, PageId::WebSockets);
+    let probe = history.clone();
+    cx.wait_for(ui.window, WAIT, move |_, cx| {
+        probe.read(cx).message_texts().len() >= 2
+    })
+    .await;
+    history.read_with(cx, |p, _| {
+        assert_eq!(p.message_texts()[..2], ["pong", "back"]);
+    });
+    // The page's own button turns interception on and opens the queue.
+    cx.update_window(ui.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("ws-intercept", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    ui.state
+        .read_with(cx, |s, _| assert!(s.intercept.websocket.enabled()));
+    ui.shell
+        .read_with(cx, |shell, _| assert_eq!(shell.active(), PageId::Intercept));
+    stop_listeners(&ui, cx).await;
+}
+
+/// A rule is built with the page's own controls, previewed and applied.
+#[gpui_kit::test]
+async fn match_replace_page_edits_previews_and_applies_a_rule(cx: &mut TestAppContext) {
+    use crate::pages::match_replace::MatchReplacePage;
+    let (ui, fixture) = create(cx, "e2e-match-editor").await;
+    let origin = Recording::start();
+    let page = tool_page::<MatchReplacePage>(&ui, cx, PageId::MatchReplace);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(ui.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        render(&ui, cx);
+    };
+    let fill = |cx: &mut TestAppContext,
+                input: fn(&MatchReplacePage) -> &Entity<InputState>,
+                text: &str| {
+        cx.update_window(ui.window, |_, w, cx| {
+            let input = input(page.read(cx)).clone();
+            input.update(cx, |i, cx| i.set_value(text.to_string(), w, cx));
+            // Typing emits this; setting a value does not.
+            input.update(cx, |_, cx| cx.emit(InputEvent::Change));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        render(&ui, cx);
+    };
+    click(cx, "add-rule");
+    fill(cx, |p| &p.name, "Swap name");
+    page.update(cx, |p, cx| p.set_action(1, cx));
+    render(&ui, cx);
+    fill(cx, |p| &p.header_name, "X-Edited");
+    fill(cx, |p| &p.header_value, "by-ui");
+    fill(
+        cx,
+        |p| &p.condition,
+        "req.path cont items or req.path cont ruled",
+    );
+    let preview = page.read_with(cx, |p, cx| p.result.read(cx).value().to_string());
+    assert!(preview.contains("X-Edited: by-ui"), "{preview}");
+    // An invalid condition is reported and the valid rule keeps running.
+    fill(cx, |p| &p.condition, "req.bogus eq 1");
+    ui.state.read_with(cx, |s, _| {
+        assert_eq!(s.match_replace.error.as_ref().unwrap().field, "condition")
+    });
+    let proxy = start_listener(&ui, cx).await;
+    let addr = origin.addr();
+    std::thread::spawn(move || {
+        http_via_proxy(proxy, "GET", addr, "/ruled", "", "");
+        http_via_proxy(proxy, "GET", addr, "/other", "", "")
+    })
+    .join()
+    .unwrap();
+    let seen = origin.requests();
+    assert!(seen[0].to_ascii_lowercase().contains("x-edited: by-ui"));
+    assert!(!seen[1].to_ascii_lowercase().contains("x-edited"));
+    // Deleting and adding never reuses a rule ID.
+    show(&ui, cx, PageId::MatchReplace);
+    click(cx, "add-rule");
+    click(cx, "add-rule");
+    ui.state.update(cx, |s, cx| s.delete_match_rule(1, cx));
+    click(cx, "add-rule");
+    fill(cx, |p| &p.condition, "");
+    ui.state.update(cx, |s, cx| {
+        s.edit_match_rule(0, cx, |r| r.condition = None);
+        assert!(
+            s.match_replace.error.is_none(),
+            "{:?}",
+            s.match_replace.error
+        );
+    });
+    stop_listeners(&ui, cx).await;
+    close_and_reopen(&ui, cx, &fixture).await;
+    render(&ui, cx);
+    ui.state.read_with(cx, |s, _| {
+        assert_eq!(s.match_replace.set.rules.len(), 3);
+        assert_eq!(s.match_replace.set.rules[0].name, "Swap name");
+    });
 }
 
 /// A Match & Replace rule adds a header the origin receives, also after the

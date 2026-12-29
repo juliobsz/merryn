@@ -61,6 +61,41 @@ impl Query {
     ) -> Result<bool, ReadError> {
         evaluate(&self.0, view, body_limit, cancel)
     }
+    fn any(&self, test: &dyn Fn(&Expr) -> bool) -> bool {
+        fn walk(expr: &Expr, test: &dyn Fn(&Expr) -> bool) -> bool {
+            match expr {
+                Expr::And(xs) | Expr::Or(xs) => xs.iter().any(|x| walk(x, test)),
+                Expr::Not(x) => walk(x, test),
+                leaf => test(leaf),
+            }
+        }
+        walk(&self.0, test)
+    }
+    /// Whether a term depends on the request's body.
+    pub(crate) fn reads_request_body(&self) -> bool {
+        self.any(&|e| match e {
+            Expr::Compare(p) => matches!(
+                p.field,
+                Field::RequestBody | Field::RequestRaw | Field::RequestLen
+            ),
+            _ => matches!(e, Expr::Anywhere(_)),
+        })
+    }
+    /// Whether a term needs a request, or the exchange it belongs to.
+    pub(crate) fn reads_request(&self) -> bool {
+        self.any(&|e| match e {
+            Expr::Compare(p) => !matches!(
+                p.field,
+                Field::Status
+                    | Field::Mime
+                    | Field::RespHeader(_)
+                    | Field::ResponseLen
+                    | Field::ResponseBody
+                    | Field::ResponseRaw
+            ),
+            _ => false,
+        })
+    }
     pub fn plan(&self, has_source: bool) -> Plan {
         let mut params = Vec::new();
         let (sql, residual) = split(&self.0, has_source, &mut params);

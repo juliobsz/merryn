@@ -41,7 +41,7 @@ curl -H "Authorization: Bearer $(cat ./local.db.token)" --get \
 | GET /findings | Optional zero-based `offset` and `limit`. Returns saved `items` and `total` |
 | POST /mcp | One JSON-RPC message as described below |
 
-Page limits default to 50 and accept 1–100. Pass each non-null `next_before` as the next `before` until exhausted. Sitemap pagination counts exchanges. Merge paths across pages for a complete tree. See the [query grammar](../workbench-core/src/tools/query.rs) and [proxy settings](../workbench-core/src/engine/settings.rs). Query filters inspect bounded body prefixes. Global search scans the full stored bodies. Passive checks skip content-encoded bodies they cannot interpret.
+Page limits default to 50 and accept 1–100. Pass each non-null `next_before` as the next `before` until exhausted. Sitemap pagination counts exchanges. Merge paths across pages for a complete tree. See the [query grammar](../workbench-core/src/tools/query.rs) and [proxy settings](../workbench-core/src/engine/settings.rs). Query filters inspect bounded body prefixes. Global search scans the full stored bodies, but reads at most 32 MiB of decoded text from a compressed one, so no match there does not prove the text is absent. Compressed bodies stored above 32 MiB are searched as stored. Filters, search and passive checks read gzip, deflate, br and zstd bodies decoded. Passive checks skip other encodings.
 
 ## MCP and permissions
 

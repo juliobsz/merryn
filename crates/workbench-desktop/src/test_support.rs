@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use workbench_core::fixture::{self, DEFAULT_SEED, StoreOptions};
 use workbench_core::{
-    Annotation, AnnotationColor, BodyCaptureLayer, FinishExchange, FinishMessage, HeaderFidelity,
-    HeaderField, MemoryCredentialStore, NewBody, NewRequest, NewResponse, Project, ScopeKind,
-    WorkbenchCore,
+    Annotation, AnnotationColor, BodyCaptureLayer, ExchangeOrigin, FinishExchange, FinishMessage,
+    HeaderFidelity, HeaderField, MemoryCredentialStore, NewBody, NewRequest, NewResponse, Project,
+    ScopeKind, WorkbenchCore,
 };
 
 /// A stored project in its own temporary directory, removed on drop.
@@ -190,22 +190,25 @@ pub fn store_demo_exchanges(project: &mut Project) {
             ));
         }
         let started = project
-            .begin_exchange(&NewRequest {
-                connection_id: None,
-                stream_id: None,
-                method: method.to_string(),
-                authority: format!("{host}:443"),
-                path: path.to_string(),
-                protocol_version: "HTTP/1.1".to_string(),
-                headers,
-                fidelity: HeaderFidelity::ParsedFields,
-                started_at_ms,
-                body: (!req_body.is_empty()).then_some(NewBody {
-                    capture_layer: BodyCaptureLayer::SyntheticUnframed,
-                    expected_len: Some(req_body.len() as u64),
-                    chunk_limit: None,
-                }),
-            })
+            .begin_exchange_with_origin(
+                &NewRequest {
+                    connection_id: None,
+                    stream_id: None,
+                    method: method.to_string(),
+                    authority: format!("{host}:443"),
+                    path: path.to_string(),
+                    protocol_version: "HTTP/1.1".to_string(),
+                    headers,
+                    fidelity: HeaderFidelity::ParsedFields,
+                    started_at_ms,
+                    body: (!req_body.is_empty()).then_some(NewBody {
+                        capture_layer: BodyCaptureLayer::SyntheticUnframed,
+                        expected_len: Some(req_body.len() as u64),
+                        chunk_limit: None,
+                    }),
+                },
+                &ExchangeOrigin::new("proxy").with_scheme("https"),
+            )
             .unwrap();
         if let Some(body_id) = started.request_body_id {
             project.append_body_bytes(body_id, req_body).unwrap();

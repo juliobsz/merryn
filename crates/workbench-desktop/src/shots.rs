@@ -256,6 +256,22 @@ fn prepare_page(h: &mut Harness, page: PageId) {
                 )
             });
         }
+        PageId::MatchReplace => {
+            h.state(|s, cx| {
+                s.load_match_presets(cx);
+                s.toggle_match_rule(2, cx);
+                s.add_match_rule(cx);
+                let index = s.match_replace.selected;
+                s.edit_match_rule(index, cx, |rule| {
+                    rule.name = "Rename product".into();
+                    rule.part = workbench_core::rules::RulePart::RequestBody;
+                    rule.matcher = workbench_core::rules::Matcher::Regex("old (\\w+)".into());
+                    rule.operation = workbench_core::rules::RuleOperation::Replace("new $1".into());
+                    rule.condition = Some("req.path cont /api/".into());
+                });
+            });
+        }
+        PageId::Intercept | PageId::WebSockets => stage_live(h, page),
         PageId::Proxy => {
             h.state(|s, cx| {
                 if s.snapshot().trust.identity().is_none() {
@@ -381,6 +397,43 @@ fn prepare_page(h: &mut Harness, page: PageId) {
         PageId::Replay => prepare_replay(h),
         _ => {}
     }
+}
+
+/// Real traffic through the listener the Proxy page started: a held request,
+/// or a finished WebSocket conversation.
+fn stage_live(h: &mut Harness, page: PageId) {
+    use crate::state::intercept::HeldId;
+    use crate::tests::e2e;
+    let listener = h.cx.update(|cx| {
+        let state = h.state.read(cx);
+        state.core.listener_state().bind_addr()
+    });
+    let Some(proxy) = listener else { return };
+    if page == PageId::WebSockets {
+        let origin = e2e::ws_echo_origin();
+        let _ = std::thread::spawn(move || {
+            e2e::websocket_via_proxy(proxy, origin, "{\"type\":\"subscribe\",\"room\":42}")
+        })
+        .join();
+        return;
+    }
+    h.state(|s, cx| s.toggle_intercept_requests(cx));
+    let origin = crate::tests::replay::Origin::start(crate::tests::replay::json_ok).addr;
+    std::thread::spawn(move || {
+        e2e::http_via_proxy(
+            proxy,
+            "POST",
+            origin,
+            "/api/transfer?dry_run=1",
+            "Content-Type: application/json\r\n",
+            "{\"to\":\"acct-7\",\"amount\":120}",
+        )
+    });
+    wait_real(h, |s| !s.held_http().is_empty());
+    h.state(|s, cx| {
+        s.intercept.selected = s.held_http().first().map(|item| HeldId::Http(item.id));
+        cx.notify();
+    });
 }
 
 /// Replay states: empty, a failed send, an unknown variable, the
@@ -702,6 +755,16 @@ fn run(theme: ThemePreference) {
             saved.push(h.capture(&format!("{}-{name}", page.slug())));
         }
         match page {
+            PageId::Intercept => h.state(|s, cx| {
+                s.forward_all_intercepts(cx);
+                if s.intercept
+                    .queue
+                    .as_ref()
+                    .is_some_and(|q| q.requests_enabled())
+                {
+                    s.toggle_intercept_requests(cx);
+                }
+            }),
             PageId::Assistant => assistant_states(&mut h),
             PageId::Settings => settings_states(&mut h, &fixture.dir),
             PageId::Sitemap => {
