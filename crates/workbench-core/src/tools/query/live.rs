@@ -3,9 +3,9 @@
 
 use std::sync::atomic::AtomicBool;
 
-use super::{DEFAULT_BODY_LIMIT, ExchangeView, Query, ReadError, Side};
+use super::{DEFAULT_BODY_LIMIT, ExchangeView, Query, ReadError, Side, encoding_headers};
 use crate::engine::HookContext;
-use crate::net::{HeaderList, ParsedRequest, ParsedResponse};
+use crate::net::{HeaderList, ParsedRequest, ParsedResponse, encoding::decode_body};
 use crate::project::{
     BodyCaptureLayer, BodyCompleteness, BodyId, BodyMeta, ExchangeDetail, ExchangeId,
     ExchangeState, ExchangeSummary, HeaderFidelity, HeaderField, MessageDirection, MessageRevision,
@@ -18,6 +18,9 @@ use crate::{ScopeLabel, ScopeRules};
 pub struct LiveView<'a> {
     detail: ExchangeDetail,
     bodies: [&'a [u8]; 2],
+    /// Decoded bodies, once a filter asks. The inner `None` means the bytes
+    /// are matched as sent.
+    decoded: [Option<Option<Vec<u8>>>; 2],
     scope: ScopeLabel,
 }
 
@@ -140,6 +143,7 @@ impl<'a> LiveView<'a> {
                 }),
             },
             bodies: [request_body, response_body],
+            decoded: [None, None],
             scope,
         }
     }
@@ -159,7 +163,15 @@ impl ExchangeView for LiveView<'_> {
         Ok(&self.detail)
     }
     fn body(&mut self, side: Side, limit: usize, _: &AtomicBool) -> Result<&[u8], ReadError> {
-        let body = self.bodies[side as usize];
+        let stored = self.bodies[side as usize];
+        let revision = side.revision(&self.detail);
+        let body = self.decoded[side as usize]
+            .get_or_insert_with(|| {
+                let headers = encoding_headers(&revision?.headers);
+                decode_body(&headers, stored).map(|d| d.bytes)
+            })
+            .as_deref()
+            .unwrap_or(stored);
         Ok(&body[..body.len().min(limit)])
     }
 }

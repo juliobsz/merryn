@@ -360,14 +360,15 @@ fn run_script(
 /// decoded bodies; a compressed body no rule changed keeps its encoding.
 fn apply_request(compiled: &CompiledRule, request: &mut ParsedRequest) -> Result<bool, String> {
     let mut next = request.clone();
+    let replace = matches!(compiled.rule.operation, RuleOperation::Replace(_));
     let reads_body = matches!(compiled.rule.operation, RuleOperation::Script(_))
-        || matches!(
-            compiled.rule.part,
-            RulePart::RequestBody | RulePart::AnyRequest
-        );
+        || replace
+            && matches!(
+                compiled.rule.part,
+                RulePart::RequestBody | RulePart::AnyRequest
+            );
     let decoded = reads_body && decode_in_place(&mut next.headers, &mut next.body);
     let start = next.clone();
-    let replace = matches!(compiled.rule.operation, RuleOperation::Replace(_));
     if let RuleOperation::Script(source) = &compiled.rule.operation {
         run_script(compiled, source, Some(&mut next), None)?;
     } else {
@@ -397,23 +398,26 @@ fn apply_request(compiled: &CompiledRule, request: &mut ParsedRequest) -> Result
 
 /// Undoes the header side of a decode whose body did not change.
 fn restore_encoding(headers: &mut HeaderList, original: &HeaderList) {
-    for name in ["Content-Encoding", "Content-Length"] {
-        if let Some(value) = original.get(name) {
-            headers.set(name, value);
-        }
+    headers.remove("content-encoding");
+    for value in original.get_all("content-encoding") {
+        headers.append("Content-Encoding", value);
+    }
+    if let Some(value) = original.get("content-length") {
+        headers.set("Content-Length", value);
     }
 }
 
 fn apply_response(compiled: &CompiledRule, response: &mut ParsedResponse) -> Result<bool, String> {
     let mut next = response.clone();
+    let replace = matches!(compiled.rule.operation, RuleOperation::Replace(_));
     let reads_body = matches!(compiled.rule.operation, RuleOperation::Script(_))
-        || matches!(
-            compiled.rule.part,
-            RulePart::ResponseBody | RulePart::AnyResponse
-        );
+        || replace
+            && matches!(
+                compiled.rule.part,
+                RulePart::ResponseBody | RulePart::AnyResponse
+            );
     let decoded = reads_body && decode_in_place(&mut next.headers, &mut next.body);
     let start = next.clone();
-    let replace = matches!(compiled.rule.operation, RuleOperation::Replace(_));
     if let RuleOperation::Script(source) = &compiled.rule.operation {
         run_script(compiled, source, None, Some(&mut next))?;
     } else {
@@ -884,5 +888,45 @@ mod tests {
         );
         let raw = b"GET / HTTP/1.1\r\n\r\n";
         assert!(preview(&RuleSet::new(vec![bad]), raw).is_err());
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gz.write_all(data).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn conditions_see_through_content_encoding() {
+        let mut raw = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        raw.extend(gzip(b"a needle here"));
+        let mut r = literal(RulePart::ResponseFirstLine, "200 OK", "201 Made");
+        r.condition = Some("resp.body cont needle".into());
+        assert!(run(r, &raw).1);
+    }
+
+    #[test]
+    fn header_edits_on_whole_messages_reach_the_encoding_headers() {
+        let mut raw = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        raw.extend(gzip(b"page"));
+        let remove = rule(
+            RulePart::AnyResponse,
+            Matcher::Literal(String::new()),
+            RuleOperation::RemoveHeader {
+                name: "Content-Encoding".into(),
+            },
+        );
+        let (out, applied) = run(remove, &raw);
+        assert!(applied && !out.contains("Content-Encoding"), "{out}");
+    }
+
+    #[test]
+    fn unchanged_bodies_keep_every_content_encoding() {
+        let mut raw =
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        raw.extend(gzip(&gzip(b"page")));
+        let (out, _) = run(literal(RulePart::AnyResponse, "200 OK", "201 Made"), &raw);
+        assert_eq!(out.matches("Content-Encoding: gzip").count(), 2, "{out}");
     }
 }

@@ -208,6 +208,8 @@ impl InterceptQueue {
             Some((expression, query))
         };
         self.lock().filter = filter;
+        // Messages waiting for room may no longer need to be held.
+        self.capacity.notify_waiters();
         Ok(())
     }
 
@@ -596,5 +598,25 @@ mod tests {
             _ = tokio::task::yield_now() => {}
         }
         assert!(!queue.wants_response_to(&context()));
+    }
+
+    #[tokio::test]
+    async fn a_changed_filter_lets_every_waiting_message_go() {
+        let queue = Arc::new(InterceptQueue::new(1));
+        queue.set_requests(true);
+        queue.set_full_behavior(FullBehavior::Wait);
+        let held = hold(&queue, b"GET /held HTTP/1.1\r\n\r\n").await;
+        let waiting = [
+            hold(&queue, b"GET /a HTTP/1.1\r\n\r\n").await,
+            hold(&queue, b"GET /b HTTP/1.1\r\n\r\n").await,
+        ];
+        queue.set_filter("req.method eq POST").unwrap();
+        for task in waiting {
+            let done = tokio::time::timeout(Duration::from_secs(2), task).await;
+            assert_eq!(done.expect("still waiting").unwrap(), HookAction::Continue);
+        }
+        assert_eq!(queue.pending().len(), 1);
+        queue.forward_all();
+        held.await.unwrap();
     }
 }
