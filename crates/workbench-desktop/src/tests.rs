@@ -28,6 +28,7 @@ pub(crate) mod assistant;
 pub(crate) mod e2e;
 mod proxy_automation;
 pub(crate) mod replay;
+mod utilities;
 
 const WAIT: Duration = Duration::from_secs(30);
 

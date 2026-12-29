@@ -17,6 +17,7 @@ pub(crate) struct ToolStates {
     pub(crate) dom_testing: super::dom_testing::DomTestingState,
     pub(crate) poc: super::poc::PocState,
     pub(crate) converter: super::converter::ConverterState,
+    pub(crate) minimizer: super::minimizer::MinimizerState,
     pub(crate) collaboration: super::collaboration::CollaborationState,
 }
 

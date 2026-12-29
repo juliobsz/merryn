@@ -7,7 +7,10 @@ use data_encoding as data;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 mod collector;
-pub use collector::{Config, Control, Extraction, Progress, Sample, collect};
+pub use collector::{
+    Config, Control, Extraction, MAX_CONCURRENCY, MAX_DELAY_MS, Progress, Sample, collect,
+    collect_with_task,
+};
 mod fips;
 pub use fips::Fips;
 #[cfg(test)]

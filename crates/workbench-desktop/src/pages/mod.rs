@@ -40,6 +40,7 @@ pub mod intercept;
 pub mod jwt;
 pub mod logger;
 pub mod match_replace;
+pub mod minimizer;
 pub mod oast;
 pub mod organizer;
 #[path = "../state/scanner.rs"]
@@ -424,16 +425,15 @@ pub static PAGES: &[PageMeta] = &[
         "Sequencer",
         Utilities,
         Dices,
-        "Randomness analysis of tokens",
-        sequencer::build,
-        ["Live and manual token capture", "Entropy and FIPS tests"]
+        "Randomness analysis and live token capture",
+        sequencer::build
     ),
     page!(
         Jwt,
-        "JWT Inspector",
+        "JWT Editor",
         Utilities,
         KeyRound,
-        "Inspect claims and verify a local signature",
+        "Inspect, edit, sign and verify JWT tokens",
         jwt::build
     ),
     page!(
@@ -460,8 +460,7 @@ pub static PAGES: &[PageMeta] = &[
         Utilities,
         ArrowLeftRight,
         "Convert bodies between JSON, XML and form data",
-        converter::build,
-        ["JSON, XML and form-urlencoded", "Send the result to Replay"]
+        converter::build
     ),
     page!(
         Workflows,

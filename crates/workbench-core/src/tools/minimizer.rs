@@ -8,6 +8,7 @@
 
 use super::inspector::{self, EditError, FieldKind};
 use crate::net::{OutboundRequest, ParsedResponse, RequestSender, SendError};
+use crate::tasks::TaskHandle;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -150,12 +151,43 @@ impl Minimizer {
     /// Run once. Sender errors and unparseable responses are logged as
     /// rejected attempts. All attempts, including these failures, cost budget.
     pub async fn run(
+        self,
+        request: OutboundRequest,
+        baseline: &ParsedResponse,
+    ) -> Result<Minimized, EditError> {
+        self.run_inner(request, baseline, None, &mut |_, _| {})
+            .await
+    }
+
+    /// Run while reporting progress and honoring pause/cancel on `task`,
+    /// invoking `on_attempt` after each candidate with the latest reduced
+    /// request bytes.
+    pub async fn run_with_task<F>(
+        self,
+        request: OutboundRequest,
+        baseline: &ParsedResponse,
+        task: &TaskHandle,
+        mut on_attempt: F,
+    ) -> Result<Minimized, EditError>
+    where
+        F: FnMut(&Attempt, &[u8]) + Send,
+    {
+        task.set_total(Some(self.config.budget as u64));
+        self.run_inner(request, baseline, Some(task), &mut on_attempt)
+            .await
+    }
+
+    async fn run_inner(
         mut self,
         mut request: OutboundRequest,
         baseline: &ParsedResponse,
+        task: Option<&TaskHandle>,
+        on_attempt: &mut (impl FnMut(&Attempt, &[u8]) + Send),
     ) -> Result<Minimized, EditError> {
         let mut log = vec![];
-        let result = self.reduce(&mut request, baseline, &mut log).await;
+        let result = self
+            .reduce(&mut request, baseline, &mut log, task, on_attempt)
+            .await;
         self.progress
             .send_modify(|p| p.stopped = Some(result.unwrap_or(Stop::InvalidRequest)));
         Ok(Minimized {
@@ -170,9 +202,16 @@ impl Minimizer {
         request: &mut OutboundRequest,
         baseline: &ParsedResponse,
         log: &mut Vec<Attempt>,
+        task: Option<&TaskHandle>,
+        on_attempt: &mut (impl FnMut(&Attempt, &[u8]) + Send),
     ) -> Result<Stop, EditError> {
         loop {
-            if *self.cancel.borrow() {
+            if *self.cancel.borrow() || task.is_some_and(TaskHandle::is_cancelled) {
+                return Ok(Stop::Cancelled);
+            }
+            if let Some(t) = task
+                && t.checkpoint().await.is_err()
+            {
                 return Ok(Stop::Cancelled);
             }
             let mut candidates = collect_candidates(&request.raw)?;
@@ -181,7 +220,12 @@ impl Minimizer {
             // in the same order. Refresh ranges for separators and length.
             let mut remaining = candidates.len();
             while remaining > 0 {
-                if *self.cancel.borrow() {
+                if *self.cancel.borrow() || task.is_some_and(TaskHandle::is_cancelled) {
+                    return Ok(Stop::Cancelled);
+                }
+                if let Some(t) = task
+                    && t.checkpoint().await.is_err()
+                {
                     return Ok(Stop::Cancelled);
                 }
                 if log.len() >= self.config.budget {
@@ -200,6 +244,12 @@ impl Minimizer {
                 let outcome = tokio::select! {
                     biased;
                     _=self.cancel.changed()=>Outcome::Cancelled,
+                    _=async {
+                        match task {
+                            Some(t) => t.cancelled().await,
+                            None => std::future::pending().await,
+                        }
+                    }=>Outcome::Cancelled,
                     reply=self.sender.send(candidate)=>match reply{
                         Err(SendError::Cancelled)=>Outcome::Cancelled,
                         Err(err)=>Outcome::SendFailed(err.to_string()),
@@ -217,13 +267,27 @@ impl Minimizer {
                     name,
                     outcome,
                 });
-                if cancelled {
-                    return Ok(Stop::Cancelled);
-                }
                 if removed {
                     request.raw = raw;
                     changed = true;
                     self.progress.send_modify(|p| p.removed += 1);
+                }
+                if let Some(attempt) = log.last() {
+                    on_attempt(attempt, &request.raw);
+                    if let Some(t) = task {
+                        t.set_done(log.len() as u64);
+                        t.set_detail(format!(
+                            "{:?} {} ({} removed)",
+                            attempt.kind,
+                            attempt.name,
+                            self.handle.progress().removed
+                        ));
+                    }
+                }
+                if cancelled {
+                    return Ok(Stop::Cancelled);
+                }
+                if removed {
                     candidates = collect_candidates(&request.raw)?;
                     remaining = remaining.min(candidates.len());
                 }

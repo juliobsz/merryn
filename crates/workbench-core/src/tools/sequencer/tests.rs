@@ -86,11 +86,48 @@ fn extract_sources() {
             },
             "abc",
         ),
+        (
+            Extraction::Delimiters {
+                start: "\"id\":\"".into(),
+                end: "\"".into(),
+            },
+            "abc",
+        ),
+        (
+            Extraction::Delimiters {
+                start: "\"id\":\"".into(),
+                end: String::new(),
+            },
+            "abc\"}]}",
+        ),
+        (
+            Extraction::Delimiters {
+                start: String::new(),
+                end: "\":".into(),
+            },
+            "{\"items",
+        ),
         (Extraction::JsonPath("$.items[0].id".into()), "abc"),
         (Extraction::JsonPath("/items/0/id".into()), "abc"),
     ] {
         assert_eq!(rule.extract(&r).unwrap(), want)
     }
+    assert!(matches!(
+        Extraction::Delimiters {
+            start: String::new(),
+            end: String::new(),
+        }
+        .extract(&r),
+        Err(Error::Rule(_))
+    ));
+    assert_eq!(
+        Extraction::Delimiters {
+            start: "missing".into(),
+            end: "\"".into(),
+        }
+        .extract(&r),
+        Err(Error::Missing)
+    );
     assert_eq!(
         Extraction::Cookie("ID".into()).extract(&r),
         Err(Error::Missing)
@@ -149,6 +186,8 @@ fn config() -> Config {
     Config {
         count: 3,
         extraction: Extraction::Header("x-test".into()),
+        concurrency: 1,
+        delay_ms: 0,
     }
 }
 
@@ -208,4 +247,43 @@ async fn cancelled_before_start_does_not_call_sender() {
     control.cancel();
     assert!(task.await.progress.cancelled);
     assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn task_handle_supports_concurrency_delay_and_cancel() {
+    use crate::tasks::{TaskKind, TaskRegistry};
+    let registry = TaskRegistry::default();
+    let handle = registry.start(TaskKind::Sequencer, "Live capture", None);
+    let fake = Arc::new(Fake::default());
+    let mut seen = Vec::new();
+    let cfg = Config {
+        count: 6,
+        extraction: Extraction::Header("x-test".into()),
+        concurrency: 3,
+        delay_ms: 5,
+    };
+    let sample = collect_with_task(fake.clone(), request(), cfg, &handle, |tok, _| {
+        seen.push(tok.to_string());
+    })
+    .await;
+    handle.finish(Ok(()));
+    assert_eq!(sample.tokens.len(), 6);
+    assert_eq!(seen.len(), 6);
+    assert!(sample.error.is_none());
+    assert!(!sample.progress.cancelled);
+    assert_eq!(registry.snapshot()[0].done, 6);
+
+    // Invalid concurrency / delay limits are rejected without sending.
+    let fake2 = Arc::new(Fake::default());
+    let h2 = registry.start(TaskKind::Sequencer, "Bad limits", None);
+    let bad = Config {
+        count: 2,
+        extraction: Extraction::Header("x-test".into()),
+        concurrency: 0,
+        delay_ms: 0,
+    };
+    let res = collect_with_task(fake2.clone(), request(), bad, &h2, |_, _| {}).await;
+    h2.finish(Ok(()));
+    assert_eq!(res.error, Some(Error::Limit));
+    assert_eq!(fake2.calls.load(Ordering::SeqCst), 0);
 }

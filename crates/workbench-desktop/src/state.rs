@@ -57,6 +57,7 @@ pub(crate) mod integrations;
 pub(crate) mod intercept;
 pub(crate) mod match_replace;
 pub(crate) mod message;
+pub(crate) mod minimizer;
 pub(crate) mod oast;
 pub(crate) mod organizer;
 pub(crate) mod poc;
