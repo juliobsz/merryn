@@ -42,6 +42,35 @@ fn read(mut reader: impl Read, room: usize) -> Decoded {
     }
 }
 
+/// A zstd body is any number of frames, some of them skippable metadata; the
+/// decoder reads one at a time.
+fn decode_zstd(mut body: &[u8]) -> Decoded {
+    use ruzstd::decoding::StreamingDecoder;
+    use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+    let mut out = Decoded {
+        bytes: Vec::new(),
+        complete: true,
+    };
+    while out.complete && !body.is_empty() {
+        let room = MAX_DECODED - out.bytes.len();
+        match StreamingDecoder::new(&mut body).map(|frame| read(frame, room)) {
+            Ok(frame) => {
+                out.bytes.extend(frame.bytes);
+                out.complete = frame.complete;
+            }
+            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                length,
+                ..
+            })) => match body.get(length as usize..) {
+                Some(rest) => body = rest,
+                None => out.complete = false,
+            },
+            Err(_) => out.complete = false,
+        }
+    }
+    out
+}
+
 fn decode_one(coding: &str, body: &[u8]) -> Option<Decoded> {
     Some(match coding {
         "gzip" | "x-gzip" => read(flate2::read::MultiGzDecoder::new(body), MAX_DECODED),
@@ -58,10 +87,7 @@ fn decode_one(coding: &str, body: &[u8]) -> Option<Decoded> {
             brotli_decompressor::Decompressor::new(body, 16 * 1024),
             MAX_DECODED,
         ),
-        "zstd" => read(
-            ruzstd::decoding::StreamingDecoder::new(body).ok()?,
-            MAX_DECODED,
-        ),
+        "zstd" => decode_zstd(body),
         _ => return None,
     })
 }
@@ -194,5 +220,19 @@ mod tests {
             (&b"hello"[..], Some("5"))
         );
         assert_eq!(h.get("content-encoding"), None);
+    }
+
+    #[test]
+    fn zstd_bodies_may_hold_several_frames() {
+        let frame = [
+            0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x05, 0x29, 0x00, 0x00, b'h', b'e', b'l', b'l', b'o',
+        ];
+        // A skippable frame: magic, length 2, two bytes.
+        let skip = [0x50, 0x2a, 0x4d, 0x18, 2, 0, 0, 0, 9, 9];
+        let body = [&frame[..], &skip, &frame].concat();
+        let out = decode_body(&headers("zstd"), &body).unwrap();
+        assert_eq!((&out.bytes[..], out.complete), (&b"hellohello"[..], true));
+        let cut = decode_body(&headers("zstd"), &body[..body.len() - 3]).unwrap();
+        assert!(cut.bytes.starts_with(b"hello") && !cut.complete);
     }
 }

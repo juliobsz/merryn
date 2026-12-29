@@ -56,6 +56,10 @@ pub struct WebSocketsPage {
     engine: Option<EngineHandle>,
     project: Option<ProjectId>,
     _task: Option<Task<()>>,
+    /// Whether `_task` is still reading, and whether traffic arrived since it
+    /// started.
+    loading: bool,
+    stale: bool,
     _event_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -78,6 +82,8 @@ impl WebSocketsPage {
             project: None,
             filter: filter.clone(),
             _task: None,
+            loading: false,
+            stale: false,
             _event_task: None,
             _subscriptions: vec![
                 cx.observe(&state, |_, _, cx| cx.notify()),
@@ -127,7 +133,7 @@ impl WebSocketsPage {
                         | EngineEvent::WebSocketClosed { .. },
                     )
                     | EngineEventRecv::Lagged(_) => {
-                        if this.update(cx, |p, cx| p.reload(cx)).is_err() {
+                        if this.update(cx, |p, cx| p.reload_for_traffic(cx)).is_err() {
                             break;
                         }
                     }
@@ -142,10 +148,23 @@ impl WebSocketsPage {
         self.reload(cx);
     }
 
+    /// Reloads after the running read instead of restarting it, which a busy
+    /// connection would do faster than a read can finish.
+    fn reload_for_traffic(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.stale = true;
+        } else {
+            self.reload(cx);
+        }
+    }
+
+    /// Reads now, replacing a running read whose filter or selection is old.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.state.update(cx, |s, _| s.engine()) else {
             return;
         };
+        self.loading = true;
+        self.stale = false;
         let filter = self.data.filter.clone();
         let selected = self.data.selected;
         let exec = cx.background_executor().clone();
@@ -185,6 +204,10 @@ impl WebSocketsPage {
                         p.data.error = None;
                     }
                     Err(e) => p.data.error = Some(e),
+                }
+                p.loading = false;
+                if p.stale {
+                    p.reload(cx);
                 }
                 cx.notify();
             });
