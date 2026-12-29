@@ -5,6 +5,7 @@
 //! says what to fix in `error`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::*;
 use workbench_core::EngineHandle;
@@ -15,6 +16,8 @@ use workbench_core::rules::{
 
 use super::AppState;
 
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Default)]
 pub(crate) struct MatchReplaceState {
     pub set: RuleSet,
@@ -24,14 +27,15 @@ pub(crate) struct MatchReplaceState {
     pub error: Option<ValidationError>,
     /// Rule shown in the editor.
     pub selected: usize,
-    /// Bumped when the editor must reload its inputs.
+    /// Changes when the editor must reload its inputs. Never repeats, so a
+    /// page that outlives a project cannot keep the text of its rules.
     pub revision: u64,
 }
 
 impl MatchReplaceState {
     pub(crate) fn select(&mut self, index: usize) {
         self.selected = index.min(self.set.rules.len().saturating_sub(1));
-        self.revision += 1;
+        self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn activity(&self, rule: &Rule) -> RuleActivity {
@@ -191,5 +195,18 @@ impl AppState {
                 .err();
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MatchReplaceState;
+
+    #[test]
+    fn a_new_project_never_repeats_an_editor_revision() {
+        let (mut old, mut new) = (MatchReplaceState::default(), MatchReplaceState::default());
+        old.select(0);
+        new.select(0);
+        assert_ne!(old.revision, new.revision);
     }
 }
