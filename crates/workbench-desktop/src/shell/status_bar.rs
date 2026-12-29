@@ -53,7 +53,10 @@ pub(super) fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement
         .when(state.project_open(), |bar| {
             bar.right(item(
                 gpui_kit::assets::IconName::Rows3,
-                format!("{} exchanges", snapshot.exchange_count),
+                match snapshot.exchange_count {
+                    1 => "1 exchange".to_string(),
+                    n => format!("{n} exchanges"),
+                },
             ))
             .right(item(
                 gpui_kit::assets::IconName::Crosshair,

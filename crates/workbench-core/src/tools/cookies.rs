@@ -103,14 +103,15 @@ fn path_match(path: &str, base: &str) -> bool {
             .is_some_and(|tail| base.ends_with('/') || tail.starts_with('/'))
 }
 
+/// Servers send names and values outside the RFC 6265 grammar (spaces,
+/// commas, quotes, JSON, `name[key]`), and user agents keep them (section
+/// 5.2). Only what would break the `Cookie` header is refused.
 fn valid_value(value: &str) -> bool {
-    let inner = value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value);
-    inner
-        .bytes()
-        .all(|b| matches!(b,0x21|0x23..=0x2b|0x2d..=0x3a|0x3c..=0x5b|0x5d..=0x7e))
+    !value.contains(|c: char| c == ';' || c.is_control())
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('=') && valid_value(name)
 }
 
 impl Cookie {
@@ -130,7 +131,7 @@ impl Cookie {
             .split_once('=')
             .ok_or(CookieError::InvalidPair)?;
         let (name, value) = (name.trim(), value.trim());
-        if http::HeaderName::from_bytes(name.as_bytes()).is_err() || !valid_value(value) {
+        if !valid_name(name) || !valid_value(value) {
             return Err(CookieError::InvalidPair);
         }
         let mut cookie = Self {
@@ -247,7 +248,7 @@ impl CookieJar {
                 && path_match(url.path(), &c.key.path)
                 && (host == c.key.domain || !c.host_only && domain_match(host, &c.key.domain))
                 && valid_value(&c.value)
-                && http::HeaderName::from_bytes(c.key.name.as_bytes()).is_ok()
+                && valid_name(&c.key.name)
         });
         rows.sort_by_key(|c| std::cmp::Reverse(c.key.path.len()));
         (!rows.is_empty()).then(|| {
@@ -443,8 +444,8 @@ mod tests {
         for header in [
             "x=1; Domain=com",
             "x=1; Domain=evil.com",
-            "x=bad value",
-            "a b=c",
+            "=nameless",
+            "no pair",
             "x=1\r\nY: z",
         ] {
             assert!(
@@ -493,5 +494,21 @@ mod tests {
         assert!(!jar.delete("other", &key));
         assert!(jar.delete("user", &key));
         assert_eq!(jar.cookie_header("user", &u).as_deref(), Some("b=2"));
+    }
+
+    #[test]
+    fn keeps_cookies_browsers_keep() {
+        let url: Url = "https://a.test/".parse().unwrap();
+        let mut jar = CookieJar::default();
+        for cookie in ["a=b c,d", "cart[0]=x", "j={\"k\":\"v\"}"] {
+            jar.ingest("i", &url, cookie).unwrap();
+        }
+        assert_eq!(
+            jar.cookie_header("i", &url).unwrap(),
+            "a=b c,d; cart[0]=x; j={\"k\":\"v\"}"
+        );
+        for bad in ["=x", "a=b\u{1}"] {
+            assert!(jar.ingest("i", &url, bad).is_err());
+        }
     }
 }

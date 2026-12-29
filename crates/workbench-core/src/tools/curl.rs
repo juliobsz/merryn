@@ -146,6 +146,7 @@ pub fn parse_curl(input: &str) -> Result<CurlRequest, CurlError> {
     let mut defaults = crate::net::HeaderList::default();
     let mut cookies = Vec::new();
     let mut parts = Vec::new();
+    let mut json: Option<Vec<u8>> = None;
     let mut forms = Vec::new();
     let (mut head, mut get, mut follow, mut insecure, mut positional) =
         (false, false, false, false, false);
@@ -172,12 +173,14 @@ pub fn parse_curl(input: &str) -> Result<CurlRequest, CurlError> {
             }
         } else {
             let mut j = 1;
-            while j < token.len() && b"IGkL".contains(&token[j]) {
+            while j < token.len() && b"IGkLsSvifN".contains(&token[j]) {
                 match token[j] {
                     b'I' => head = true,
                     b'G' => get = true,
                     b'k' => insecure = true,
-                    _ => follow = true,
+                    b'L' => follow = true,
+                    // Output options (-s -S -v -i -f -N) do not change the request.
+                    _ => {}
                 }
                 j += 1;
             }
@@ -252,6 +255,16 @@ pub fn parse_curl(input: &str) -> Result<CurlRequest, CurlError> {
                     data.to_vec()
                 });
             }
+            "--json" => {
+                let data = value()?;
+                if data.starts_with(b"@") {
+                    return Err(CurlError::InvalidData(
+                        "file references are unsupported".into(),
+                    ));
+                }
+                // Repeated --json values are joined without a separator.
+                json.get_or_insert_default().extend_from_slice(data);
+            }
             "F" | "--form" => {
                 let data = value()?;
                 let eq = data
@@ -296,7 +309,8 @@ pub fn parse_curl(input: &str) -> Result<CurlRequest, CurlError> {
             "--location" => follow = true,
             "--http1.1" => version = "HTTP/1.1",
             "--http2" => version = "HTTP/2",
-            "--globoff" => {}
+            "--globoff" | "--silent" | "--show-error" | "--verbose" | "--include" | "--fail"
+            | "--no-buffer" => {}
             _ => return Err(unsupported()),
         }
     }
@@ -337,6 +351,14 @@ pub fn parse_curl(input: &str) -> Result<CurlRequest, CurlError> {
     if !cookies.is_empty() {
         defaults.set("Cookie", cookies.join("; "));
     }
+    if let Some(json) = json {
+        if !parts.is_empty() {
+            return Err(CurlError::InvalidData("conflicting body options".into()));
+        }
+        parts.push(json);
+        defaults.set("Content-Type", "application/json");
+        defaults.set("Accept", "application/json");
+    }
     let has_data = !parts.is_empty();
     let has_forms = !forms.is_empty();
     if has_forms && (get || head || has_data) || head && has_data && !get {
@@ -366,7 +388,7 @@ pub fn parse_curl(input: &str) -> Result<CurlRequest, CurlError> {
             defaults.set("Content-Type", content_type);
         }
         body = multipart(forms, &boundary);
-    } else if has_data && !get {
+    } else if has_data && !get && defaults.get("content-type").is_none() {
         defaults.set("Content-Type", "application/x-www-form-urlencoded");
     }
     if (has_forms || has_data && !get) && headers.get("transfer-encoding").is_none() {
@@ -427,7 +449,12 @@ pub fn copy_as_curl(request: &ParsedRequest, target: &Target) -> String {
         target.host = format!("[{}]", target.host);
     }
     let origin = target.origin();
-    let mut command = format!("curl --globoff -X {} ", quote(&request.method));
+    // With -X HEAD curl waits for the body the response headers announce.
+    let mut command = if request.method == "HEAD" && request.body.is_empty() {
+        "curl --globoff --head ".to_string()
+    } else {
+        format!("curl --globoff -X {} ", quote(&request.method))
+    };
     if request.version.starts_with("HTTP/2") {
         command.push_str("--http2 ");
     }
@@ -452,7 +479,9 @@ pub fn copy_as_curl(request: &ParsedRequest, target: &Target) -> String {
         };
         command.push_str(&format!(" -H {}", quote(&h)));
     }
-    for name in ["Host", "Content-Type", "Content-Length"] {
+    // Headers curl would add on its own. It must still compute a length, or
+    // the origin never reads the body.
+    for name in ["Host", "Content-Type"] {
         if request.headers.get(name).is_none() && (name == "Host" || !request.body.is_empty()) {
             command.push_str(&format!(" -H '{name}:'"));
         }
@@ -597,8 +626,36 @@ mod tests {
             r.body = body.to_vec();
             let command = copy_as_curl(&r, &target);
             let result = parse_curl(&command).unwrap();
+            // The origin needs a length to read the body.
+            r.fix_content_length();
             assert_eq!(result.target, target);
             assert_eq!(result.parsed().unwrap(), r);
         }
+    }
+
+    #[test]
+    fn json_and_output_options_import() {
+        let c = parse_curl("curl -sSi https://a.test/x --json '{\"a\":1}' --fail").unwrap();
+        let request = c.parsed().unwrap();
+        assert_eq!(
+            (request.method.as_str(), &request.body[..]),
+            ("POST", &b"{\"a\":1}"[..])
+        );
+        assert_eq!(
+            request.headers.get("content-type"),
+            Some("application/json")
+        );
+        assert_eq!(request.headers.get("content-length"), Some("7"));
+        assert!(parse_curl("curl https://a.test --json 1 -d 2").is_err());
+    }
+
+    #[test]
+    fn copied_bodies_keep_a_length_and_head_does_not_wait() {
+        let target = Target::new("a.test", 80, false);
+        let post = ParsedRequest::parse(b"POST / HTTP/1.1\r\nHost: a.test\r\n\r\nbody").unwrap();
+        let command = copy_as_curl(&post, &target);
+        assert!(!command.contains("Content-Length"), "{command}");
+        let head = ParsedRequest::parse(b"HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        assert!(copy_as_curl(&head, &target).starts_with("curl --globoff --head '"));
     }
 }

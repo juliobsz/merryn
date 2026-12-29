@@ -26,9 +26,10 @@
 //!
 //! Paths exclude the query, extensions omit the dot, ports are explicit.
 //! Lengths count committed body bytes and times are milliseconds. Raw means
-//! reconstructed start line and ordered headers with CRLF, then stored body
-//! bytes. Filter predicates and columns see a bounded prefix per body.
-//! [GlobalSearch] scans the entire committed body in overlapping windows.
+//! reconstructed start line and ordered headers with CRLF, then the body.
+//! Filter predicates and columns see a bounded prefix per body. [GlobalSearch]
+//! scans the entire committed body in overlapping windows. Text is matched
+//! after undoing Content-Encoding (gzip, deflate, br, zstd).
 //!
 //! Use [parse] to edit a filter, [Query::with_presets] to compile references,
 //! and [Query::page] on a worker thread. Use [normalize] for new saved filters
@@ -36,12 +37,15 @@
 
 mod columns;
 mod eval;
+mod live;
 mod plan;
 mod search;
 mod syntax;
 
 pub use columns::*;
+pub(crate) use eval::encoding_headers;
 pub use eval::*;
+pub use live::LiveView;
 pub use plan::*;
 pub use search::*;
 pub use syntax::*;

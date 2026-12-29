@@ -20,7 +20,8 @@
 //! A hook may wait indefinitely (for example for a user decision). The wait
 //! is abandoned, and the hook future dropped, when the client disconnects or
 //! the listener stops, so pausing never blocks shutdown. Messages whose body
-//! exceeds [`HOOK_BODY_LIMIT`] stream through unchanged without the hook.
+//! exceeds [`HOOK_BODY_LIMIT`] and `text/event-stream` responses, which may
+//! never end, stream through unchanged without the hook.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -71,6 +72,12 @@ pub trait ProxyHooks: Send + Sync {
     /// Whether `on_response` should run.
     fn wants_responses(&self) -> bool {
         true
+    }
+
+    /// Whether `on_response` should run for one exchange. Asked after the
+    /// request hooks ran, so a decision on the request can opt in.
+    fn wants_response_to(&self, _ctx: &HookContext) -> bool {
+        self.wants_responses()
     }
 
     /// Called with the request as received (origin-form target, original
@@ -145,7 +152,7 @@ pub(crate) async fn run_response_hooks(
     response: &mut ParsedResponse,
 ) -> HookRun {
     let mut changed = Vec::new();
-    for (_, hook) in hooks.iter().filter(|(_, h)| h.wants_responses()) {
+    for (_, hook) in hooks.iter().filter(|(_, h)| h.wants_response_to(ctx)) {
         let before = response.clone();
         let action = hook.on_response(ctx, request, response).await;
         if *response != before {

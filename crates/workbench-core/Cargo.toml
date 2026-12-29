@@ -65,6 +65,8 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 tokio-socks = "0.5.3"
 rustls-native-certs = "0.8.5"
 httparse = "1.10.1"
+brotli-decompressor = "6.4.2"
+ruzstd = "0.9.1"
 
 # Process-owned record locks and `statfs` mount flags (see `project::storage`).
 [target.'cfg(unix)'.dependencies]

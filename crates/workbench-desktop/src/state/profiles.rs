@@ -1027,6 +1027,7 @@ impl AppState {
             }
             if let Some(rules) = rules {
                 self.match_replace.set = rules.clone();
+                self.match_replace.select(0);
             }
             if on(Section::Proxy) {
                 self.load_proxy_settings();

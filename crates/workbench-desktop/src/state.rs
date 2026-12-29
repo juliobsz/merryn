@@ -552,12 +552,22 @@ impl AppState {
         if self.project_picker_open || self.backup.busy() {
             return;
         }
+        if self.core.project_busy() || self.core.trust_busy() || self.core.listener_busy() {
+            // Refuse before the open project's tool state is put away.
+            self.toast(
+                ToastLevel::Warning,
+                "Another operation is still running. Try again when it finishes.",
+                cx,
+            );
+            return;
+        }
         // Tool state writes through the project file, so save it first.
         self.reset_replay();
         self.reset_environments();
         self.reset_assistant();
         self.reset_integrations();
         self.match_replace = Default::default();
+        self.intercept = Default::default();
         self.profiles = Default::default();
         let previous_project = self.core.project_info().map(|info| info.id.clone());
         let requested_path = match &action {

@@ -13,7 +13,9 @@
 //!
 //! - **Raw mode** writes `raw` byte for byte, even if malformed.
 //! - **Normalized mode** parses the request, rewrites an absolute-form target
-//!   to origin form, adds a missing `Host` and fixes `Content-Length`.
+//!   to origin form, adds a missing `Host` and fixes `Content-Length`. With
+//!   `http2` it goes out as HTTP/2 if the origin negotiates it, else as
+//!   HTTP/1.1 on the same connection.
 
 mod h2;
 mod read;
@@ -92,6 +94,10 @@ fn normalize(raw: &[u8], target: &Target) -> Result<Vec<u8>, SendError> {
         .map_err(|err| SendError::Protocol(format!("cannot normalize the request: {err}")))?;
     if req.target.contains("://") && req.method != "CONNECT" {
         req.target = req.origin_form().to_string();
+    }
+    // The text of an HTTP/2 capture names a version this framing cannot have.
+    if req.version.starts_with("HTTP/2") || req.version.starts_with("HTTP/3") {
+        req.version = "HTTP/1.1".into();
     }
     if req.headers.get("host").is_none() {
         req.headers
@@ -176,10 +182,7 @@ async fn exchange(
             .await
             .map_err(|err| SendError::Tls(err.to_string()))?;
         let trust = stream.trust;
-        if options.http2 {
-            if stream.stream.get_ref().1.alpn_protocol() != Some(b"h2") {
-                return Err(SendError::Protocol("Origin did not negotiate h2".into()));
-            }
+        if options.http2 && stream.stream.get_ref().1.alpn_protocol() == Some(b"h2") {
             let response = h2::exchange(stream.stream, wire, target, max_body).await?;
             return Ok(Sent {
                 response,
@@ -243,9 +246,6 @@ async fn perform(
         normalize(&request.raw, &request.target)?
     };
     let mut described = describe_request(&wire);
-    if options.http2 {
-        described.version = "HTTP/2".into();
-    }
     let result = match tokio::time::timeout(
         options.timeout,
         exchange(core, &request.target, &wire, &options, described.head_only),
@@ -255,6 +255,13 @@ async fn perform(
         Ok(result) => result,
         Err(_) => Err(SendError::Timeout),
     };
+    let sent_h2 = match &result {
+        Ok(sent) => sent.response.version == "HTTP/2",
+        Err(_) => options.http2,
+    };
+    if options.http2 && sent_h2 {
+        described.version = "HTTP/2".into();
+    }
 
     let mut exchange_id = None;
     if options.record {
