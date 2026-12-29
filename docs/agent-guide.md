@@ -54,5 +54,6 @@ Before opening a PR that changes UI, render your page, open the PNGs (both theme
 ## Pull requests
 
 - Branch from the commit you were given and open one PR to `main` when your scope is done. Title: `<workstream>: <summary>`. The body lists what works, how you tested it, screenshots reviewed (for UI) and known gaps.
+- CodeRabbit reviews PRs to `main` as an advisory reviewer. If it hasn't started, comment `@coderabbitai review` on the PR. Check each finding against the code before acting on it: fix the valid ones, and reply with a reason to the ones you reject. Stop after two review rounds.
 - Don't merge. The orchestrator reviews and merges, and may ask you to rebase.
 - Don't write evidence logs, trial reports or multi-OS qualification artifacts.

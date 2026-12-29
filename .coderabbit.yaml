@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+# Repository conventions come from AGENTS.md and the files it links, which
+# CodeRabbit reads by default. Only review-specific guidance belongs here.
+reviews:
+  profile: chill
+  path_filters:
+    - "!trial/**"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "crates/workbench-core/**"
+      instructions: >
+        This crate must stay headless, with no GUI dependencies. Tools that send
+        traffic take Arc<dyn RequestSender>. Focus on malformed HTTP, body
+        framing, decompression limits, cancellation and TLS key handling.
+        Intentionally sending malformed or insecure requests is a product
+        feature, not a bug.
+    - path: "crates/workbench-desktop/src/pages/**"
+      instructions: >
+        Use gpui-component widgets and cx.theme() colors, never hard-coded RGB.
+        Pages reach the core only through AppState and need empty, loading and
+        error states. Blocking work must not run on the UI thread.
