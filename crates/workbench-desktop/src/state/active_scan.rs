@@ -86,6 +86,11 @@ impl AppState {
         payloads: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if let InsertionPoint::QueryParameter(name) | InsertionPoint::Header(name) = &point
+            && (name.trim().is_empty() || name.contains(['\r', '\n']))
+        {
+            return Err("Enter a nonempty parameter or header name on one line.".into());
+        }
         if payloads.is_empty() {
             return Err("Add at least one payload.".into());
         }
@@ -128,16 +133,26 @@ impl AppState {
             Some(payloads.len() as u64),
             move |handle| async move {
                 let result = async {
+                    if handle.checkpoint().await.is_err() {
+                        shared.lock().unwrap_or_else(|e| e.into_inner()).cancelled = true;
+                        return Ok::<(), String>(());
+                    }
                     handle.set_detail("Sending baseline request");
-                    let baseline = sender
-                        .send(OutboundRequest {
+                    // Cancellation stops waiting and prevents any further requests.
+                    // An already dispatched transport operation can still finish.
+                    let baseline = tokio::select! {
+                        biased;
+                        _ = handle.cancelled() => {
+                            shared.lock().unwrap_or_else(|e| e.into_inner()).cancelled = true;
+                            return Ok::<(), String>(());
+                        }
+                        response = sender.send(OutboundRequest {
                             target: target.clone(),
                             raw: baseline_request.to_bytes(),
                             source: RequestSource::Scanner,
                             options: SendOptions::default(),
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        }) => response.map_err(|e| e.to_string())?,
+                    };
                     let baseline = baseline
                         .parsed()
                         .ok_or_else(|| "The baseline response could not be parsed.".to_string())?;
@@ -155,16 +170,17 @@ impl AppState {
                         ));
                         let mutated = mutate_request(&request, &point, payload);
                         let response = tokio::select! {
+                            biased;
+                            _ = handle.cancelled() => {
+                                shared.lock().unwrap_or_else(|e| e.into_inner()).cancelled = true;
+                                return Ok::<(), String>(());
+                            }
                             response = sender.send(OutboundRequest {
                                 target: target.clone(),
                                 raw: mutated.to_bytes(),
                                 source: RequestSource::Scanner,
                                 options: SendOptions::default(),
                             }) => response.map_err(|e| e.to_string())?,
-                            _ = handle.cancelled() => {
-                                shared.lock().unwrap_or_else(|e| e.into_inner()).cancelled = true;
-                                return Ok::<(), String>(());
-                            }
                         };
                         let parsed = response
                             .parsed()

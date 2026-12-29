@@ -199,6 +199,7 @@ impl AppState {
             return;
         };
         let executor = cx.background_executor().clone();
+        let epoch = self.project_epoch;
         cx.spawn(async move |this, cx| {
             let read = run_read(executor, reader, move |r| {
                 let detail = r.read_exchange(exchange_id)?;
@@ -209,15 +210,21 @@ impl AppState {
             let Some((result, _)) = read.await else {
                 return;
             };
-            this.update(cx, |this, cx| match result {
-                Ok((detail, request, response)) => {
-                    this.finish_exchange_action(&detail, request, response, action, cx)
+            this.update(cx, |this, cx| {
+                // A project switch clears the inbox while this read may still be pending.
+                if this.project_epoch != epoch {
+                    return;
                 }
-                Err(err) => this.toast(
-                    ToastLevel::Error,
-                    format!("Could not read exchange {exchange_id}: {err}"),
-                    cx,
-                ),
+                match result {
+                    Ok((detail, request, response)) => {
+                        this.finish_exchange_action(&detail, request, response, action, cx)
+                    }
+                    Err(err) => this.toast(
+                        ToastLevel::Error,
+                        format!("Could not read exchange {exchange_id}: {err}"),
+                        cx,
+                    ),
+                }
             })
             .ok();
         })

@@ -20,6 +20,7 @@ pub fn build(_: PageId, _: &mut Window, cx: &mut App) -> AnyView {
 pub struct TasksPage {
     state: Entity<AppState>,
     _observe: Subscription,
+    elapsed_timer: Option<Task<()>>,
 }
 
 impl TasksPage {
@@ -28,6 +29,7 @@ impl TasksPage {
         Self {
             _observe: cx.observe(&state, |_, _, cx| cx.notify()),
             state,
+            elapsed_timer: None,
         }
     }
 
@@ -150,6 +152,21 @@ impl Render for TasksPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let meta = PageId::Tasks.meta();
         let tasks = self.state.read(cx).task_list();
+        // Only a visible list needs a clock. Re-arm on render so a hidden
+        // page stops ticking without notifying the rest of the application.
+        if tasks.iter().all(|task| task.state.is_finished()) {
+            self.elapsed_timer = None;
+        } else if self.elapsed_timer.is_none() {
+            self.elapsed_timer = Some(cx.spawn(async move |page, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let _ = page.update(cx, |page, cx| {
+                    page.elapsed_timer = None;
+                    cx.notify();
+                });
+            }));
+        }
         let any_finished = tasks.iter().any(|t| t.state.is_finished());
         let header = page_header(meta.icon, meta.title, meta.summary, cx).child(
             Button::new("tasks-clear")

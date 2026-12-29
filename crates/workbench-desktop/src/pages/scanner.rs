@@ -522,6 +522,10 @@ impl Render for ScannerPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let epoch = self.results.read(cx).epoch;
         if self.epoch != epoch {
+            // Replace the editors too, so Undo cannot recover another project's data.
+            if self.epoch != u64::MAX {
+                *self = Self::new(window, cx);
+            }
             self.epoch = epoch;
             self.edit(None, window, cx);
         }
@@ -534,6 +538,7 @@ impl Render for ScannerPage {
         let scanner = &data.scanner;
         let app = state.app.clone();
         let selection = state.selection(cx).len();
+        let has_sent = !app.read(cx).inbox.items(PageId::Scanner).is_empty();
         let total = app.read(cx).snapshot().exchange_count;
         let disabled = &scanner.checks.settings.disabled;
         let enabled = BUILTIN_CHECKS
@@ -611,7 +616,20 @@ impl Render for ScannerPage {
                    .child(Button::new("cancel").small().outline().label("Cancel").on_click(move |_,_,_| control.cancel()))
             })
             .when(scanner.control.is_none(), |row| {
-                row.child(Button::new("selection").small().outline().label(format!("Scan selection · {selection}")).disabled(selection==0)
+                row.when(has_sent, |row| row.child(
+                    Button::new("clear-scanner-inbox")
+                        .small()
+                        .ghost()
+                        .label("Clear sent items")
+                        .tooltip("Return to marked exchanges or the selected History row")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |app, cx| {
+                                app.inbox.take(PageId::Scanner);
+                                cx.notify();
+                            });
+                        })),
+                ))
+                .child(Button::new("selection").small().outline().label(format!("Scan selection · {selection}")).disabled(selection==0)
                     .tooltip("Items sent here, otherwise marked exchanges or the selected History row")
                     .on_click(cx.listener(|this,_,_,cx| this.results.update(cx, |s,cx| s.scan(true,cx)))))
                 .child(Button::new("scan-history").small().primary().icon(Icon::new(IconName::ScanSearch)).label("Scan all history").disabled(total==0)

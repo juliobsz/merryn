@@ -160,6 +160,8 @@ impl Harness {
             "logger",
             "organizer",
             "search",
+            "scanner",
+            "tasks",
         ]
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -386,6 +388,16 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             });
             h.settle();
             h.cx.update(|cx| assert!(!results.read(cx).data.store.is_empty()));
+            h.state(|s, cx| {
+                let id = s.history_row(1).unwrap().id;
+                s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Scanner), cx);
+            });
+            h.settle_until(|s| !s.inbox.items(PageId::Scanner).is_empty());
+            h.capture("scanner-sent");
+            h.state(|s, cx| {
+                s.inbox.take(PageId::Scanner);
+                cx.notify();
+            });
             h.cx.update_window(h.window, |_, window, cx| {
                 scanner.update(cx, |page, cx| {
                     page.active_tab = 1;

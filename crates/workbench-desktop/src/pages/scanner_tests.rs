@@ -5,7 +5,7 @@ use crate::{
     pages::{PageId, findings::FindingsPage, reports::ReportsPage, results::Results},
     settings::Settings,
     shell::Shell,
-    state::{AppState, StartupProject},
+    state::{AppState, StartupProject, send_to::ExchangeAction},
     test_support::Fixture,
 };
 use gpui_kit::{
@@ -267,6 +267,41 @@ async fn live_policy_review_follows_proxy_events(cx: &mut TestAppContext) {
     .await;
 }
 
+fn read_fixture_headers(mut reader: impl Read) -> std::io::Result<String> {
+    let mut raw = [0_u8; 8192];
+    let mut size = 0;
+    while size < raw.len() {
+        let n = reader.read(&mut raw[size..])?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let start = size.saturating_sub(3);
+        size += n;
+        if let Some(end) = raw[start..size].windows(4).position(|w| w == b"\r\n\r\n") {
+            return Ok(String::from_utf8_lossy(&raw[..start + end + 4]).into_owned());
+        }
+    }
+    Err(std::io::ErrorKind::InvalidData.into())
+}
+
+#[test]
+fn fixture_headers_handle_split_terminators_and_reject_incomplete_input() {
+    let first = &b"GET / HTTP/1.1\r\n\r"[..];
+    let rest = &b"\nbody"[..];
+    assert_eq!(
+        read_fixture_headers(first.chain(rest)).unwrap(),
+        "GET / HTTP/1.1\r\n\r\n"
+    );
+    assert_eq!(
+        read_fixture_headers(first).unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        read_fixture_headers(&[b'a'; 8192][..]).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}
+
 #[gpui_kit::test]
 async fn active_scan_runs_payloads_against_loopback(cx: &mut TestAppContext) {
     let fixture = Fixture::new("active-loopback", 0);
@@ -276,9 +311,10 @@ async fn active_scan_runs_payloads_against_loopback(cx: &mut TestAppContext) {
     let server = thread::spawn(move || {
         for _ in 0..3 {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut raw = [0_u8; 8192];
-            let size = stream.read(&mut raw).unwrap();
-            let request = String::from_utf8_lossy(&raw[..size]);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let request = read_fixture_headers(&mut stream).unwrap();
             let (status, body) = if request.starts_with("GET /?q=baseline") {
                 (200, "ok")
             } else if request.contains("merryn-probe") {
@@ -349,6 +385,147 @@ async fn active_scan_runs_payloads_against_loopback(cx: &mut TestAppContext) {
         }));
     });
     server.join().unwrap();
+}
+
+#[gpui_kit::test]
+async fn invalid_names_never_start_a_task(cx: &mut TestAppContext) {
+    use workbench_core::tools::active::InsertionPoint;
+    let fixture = Fixture::new("invalid-name", 0);
+    let ui = Ui::open(cx, &fixture).await;
+    ui.app.update(cx, |app, cx| {
+        for point in [
+            InsertionPoint::QueryParameter(String::new()),
+            InsertionPoint::Header(" \t".into()),
+            InsertionPoint::Header("a\r\nb".into()),
+        ] {
+            let err = app
+                .start_active_scan(String::new(), String::new(), point, vec!["test".into()], cx)
+                .unwrap_err();
+            assert!(err.contains("parameter or header name"));
+        }
+        assert!(app.task_list().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+async fn cancelling_does_not_wait_for_a_stalled_origin(cx: &mut TestAppContext) {
+    let fixture = Fixture::new("cancel-wait", 0);
+    let ui = Ui::open(cx, &fixture).await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    ui.app.update(cx, |app, cx| {
+        app.start_active_scan(
+            format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            format!("http://{addr}/"),
+            workbench_core::tools::active::InsertionPoint::Body,
+            vec!["unused".into()],
+            cx,
+        )
+        .unwrap();
+    });
+    // Keep the accepted socket alive without ever returning a response.
+    let mut socket = None;
+    cx.wait_for(ui.window, WAIT, |_, _| {
+        socket = listener.accept().ok();
+        socket.is_some()
+    })
+    .await;
+    ui.app.update(cx, |app, cx| app.active_scan_cancel(cx));
+    let app = ui.app.clone();
+    cx.wait_for(ui.window, Duration::from_secs(5), move |_, cx| {
+        let run = app
+            .read(cx)
+            .tools
+            .active_scan
+            .run
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap();
+        run.cancelled && run.completed == 0 && run.error.is_none()
+    })
+    .await;
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(socket);
+}
+
+#[gpui_kit::test]
+async fn clearing_sent_items_restores_history_selection(cx: &mut TestAppContext) {
+    let fixture = Fixture::new("scanner-inbox", 5);
+    let ui = Ui::open(cx, &fixture).await;
+    ui.show::<ScannerPage>(PageId::Scanner, cx);
+    let sent = ui.app.update(cx, |app, cx| {
+        let id = app.history_row(1).unwrap().id;
+        app.run_exchange_action(id, ExchangeAction::SendTo(PageId::Scanner), cx);
+        id
+    });
+    let app = ui.app.clone();
+    cx.wait_for(ui.window, WAIT, move |_, cx| {
+        !app.read(cx).inbox.items(PageId::Scanner).is_empty()
+    })
+    .await;
+    let selected = ui.app.update(cx, |app, cx| {
+        app.select_row(4, cx);
+        app.history_row(4).unwrap().id
+    });
+    ui.results
+        .read_with(cx, |s, cx| assert_eq!(s.selection(cx), [sent].into()));
+    ui.click("clear-scanner-inbox", cx);
+    ui.results
+        .read_with(cx, |s, cx| assert_eq!(s.selection(cx), [selected].into()));
+}
+
+#[gpui_kit::test]
+async fn scanner_drops_private_drafts_and_late_reads_on_project_change(cx: &mut TestAppContext) {
+    let first = Fixture::new("private-draft", 4);
+    let second = Fixture::new("empty-draft", 2);
+    let ui = Ui::open(cx, &first).await;
+    let page = ui.show::<ScannerPage>(PageId::Scanner, cx);
+    cx.update_window(ui.window, |_, w, cx| {
+        page.update(cx, |p, cx| {
+            p.active_tab = 1;
+            p.active_point = 2;
+            p.active_seeded = true;
+            for editor in [&p.active_request, &p.active_payloads] {
+                editor.update(cx, |e, cx| e.set_value("private draft", w, cx));
+            }
+            for input in [&p.active_url, &p.active_parameter] {
+                input.update(cx, |i, cx| i.set_value("private input", w, cx));
+            }
+        });
+    })
+    .unwrap();
+    ui.app.update(cx, |app, cx| {
+        let id = app.history_row(1).unwrap().id;
+        app.run_exchange_action(id, ExchangeAction::SendTo(PageId::Scanner), cx);
+        app.close_project(cx);
+    });
+    let app = ui.app.clone();
+    cx.wait_for(ui.window, WAIT, move |_, cx| {
+        !app.read(cx).project_busy() && !app.read(cx).project_open()
+    })
+    .await;
+    ui.app.read_with(cx, |s, _| {
+        assert!(s.inbox.items(PageId::Scanner).is_empty())
+    });
+    ui.app
+        .update(cx, |app, cx| app.open_project(&second.path, cx));
+    ui.ready(cx).await;
+    ui.show::<ScannerPage>(PageId::Scanner, cx);
+    page.read_with(cx, |p, cx| {
+        assert_eq!(
+            (p.active_tab, p.active_point, p.active_seeded),
+            (0, 0, false)
+        );
+        assert!(p.active_request.read(cx).value().is_empty());
+        assert!(p.active_payloads.read(cx).value().is_empty());
+        assert!(p.active_url.read(cx).value().is_empty());
+        assert!(p.active_parameter.read(cx).value().is_empty());
+    });
 }
 
 #[gpui_kit::test]

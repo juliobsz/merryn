@@ -30,7 +30,7 @@ Several agents work in parallel, each in its own git worktree and branch. Stay i
 - Use theme colors (`cx.theme()`), never hard-coded RGB. Both light and dark themes must look right.
 - A page owns its state. It talks to the core through the shared app state, not through other pages.
 - Empty, loading and error states are part of every page.
-- Only icons listed in `src/assets.rs` are embedded. An icon missing there renders blank, so add it to the list.
+- `AppAssets` looks in `ShellIcons` first, then in the default `gpui_kit::assets::Assets` bundle. Add an icon to `ShellIcons` in `src/assets.rs` only if both bundles lack it.
 
 ## Shell, pages and app state
 
