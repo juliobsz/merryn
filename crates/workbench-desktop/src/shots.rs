@@ -183,6 +183,43 @@ impl Harness {
 /// Stages content that makes `page` worth looking at.
 fn prepare_page(h: &mut Harness, page: PageId) {
     match page {
+        PageId::Tasks => {
+            use workbench_core::tasks::{TaskHandle, TaskKind};
+            h.show(page);
+            h.capture("tasks-empty");
+            h.state(|s, cx| {
+                let hold = |done: u64, detail: &'static str| {
+                    move |task: TaskHandle| async move {
+                        task.set_done(done);
+                        task.set_detail(detail);
+                        task.cancelled().await;
+                    }
+                };
+                s.spawn_task(
+                    TaskKind::ContentDiscovery,
+                    "Folders of api.example.test",
+                    None,
+                    |task| async { task.finish(Err("The host closed the connection.".into())) },
+                    cx,
+                );
+                let paused = s.spawn_task(
+                    TaskKind::Crawler,
+                    "Crawl shop.example.test",
+                    None,
+                    hold(48, "https://shop.example.test/products?page=4"),
+                    cx,
+                );
+                s.pause_task(paused, cx);
+                s.spawn_task(
+                    TaskKind::Fuzzer,
+                    "POST /api/login",
+                    Some(1200),
+                    hold(450, "payload 450"),
+                    cx,
+                );
+            });
+            std::thread::sleep(Duration::from_millis(100));
+        }
         PageId::Decoder | PageId::Comparer | PageId::Jwt => {
             use crate::pages::{comparer::ComparerPage, decoder::DecoderPage, jwt::JwtPage};
             h.show(page);

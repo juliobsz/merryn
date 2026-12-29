@@ -30,13 +30,22 @@
 //! - `backup`: backup and restore;
 //! - `send_to`: the "Send to" bus between pages;
 //! - `automation`: scripts, workflows, plugins and their proxy hook;
-//! - `files`: the wordlist file manager.
+//! - `files`: the wordlist file manager;
+//! - `tasks`: long-running work shown on the Tasks page.
 
+pub(crate) mod active_scan;
 pub(crate) mod annotate;
+pub(crate) mod api_testing;
 pub(crate) mod assistant;
+pub(crate) mod authorization;
+pub(crate) mod automate;
 pub(crate) mod automation;
 pub(crate) mod backup;
 pub(crate) mod capture;
+pub(crate) mod collaboration;
+pub(crate) mod converter;
+pub(crate) mod discovery;
+pub(crate) mod dom_testing;
 pub(crate) mod environment;
 pub(crate) mod export;
 pub(crate) mod extras;
@@ -48,14 +57,19 @@ pub(crate) mod integrations;
 pub(crate) mod intercept;
 pub(crate) mod match_replace;
 pub(crate) mod message;
+pub(crate) mod oast;
 pub(crate) mod organizer;
+pub(crate) mod poc;
 pub(crate) mod profiles;
 pub(crate) mod proxy_settings;
 pub(crate) mod replay;
 pub(crate) mod scope;
 pub(crate) mod search;
 pub(crate) mod send_to;
+pub(crate) mod sequencer;
 pub(crate) mod sitemap;
+pub(crate) mod tasks;
+pub(crate) mod tools;
 pub(crate) mod trust;
 pub(crate) mod websockets;
 
@@ -159,6 +173,8 @@ pub struct AppState {
     pub(crate) assistant: assistant::AssistantState,
     pub(crate) integrations: integrations::IntegrationsState,
     pub(crate) profiles: profiles::ProfileState,
+    pub(crate) tools: tools::ToolStates,
+    pub(crate) tasks: tasks::TasksState,
     pub(crate) settings: Settings,
     // --- lifecycle --------------------------------------------------------
     startup_pending: bool,
@@ -250,6 +266,8 @@ impl AppState {
             assistant: assistant::AssistantState::default(),
             integrations: integrations::IntegrationsState::default(),
             profiles: profiles::ProfileState::default(),
+            tools: tools::ToolStates::default(),
+            tasks: tasks::TasksState::default(),
             settings,
             startup_pending: false,
             startup_failed: false,
@@ -569,6 +587,8 @@ impl AppState {
         self.match_replace = Default::default();
         self.intercept = Default::default();
         self.profiles = Default::default();
+        self.reset_tasks();
+        self.tools = Default::default();
         let previous_project = self.core.project_info().map(|info| info.id.clone());
         let requested_path = match &action {
             ProjectAction::Create(path) | ProjectAction::Open(path) => Some(path.clone()),
@@ -641,6 +661,7 @@ impl AppState {
                     this.load_environments();
                     this.load_replay();
                     this.load_assistant();
+                    this.load_tools(cx);
                     this.start_browse(cx);
                     if let Some(info) = this.core.project_info() {
                         let path = info.path.clone();

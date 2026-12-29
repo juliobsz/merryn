@@ -22,6 +22,7 @@ pub mod outbound;
 pub mod project;
 pub mod rules;
 pub mod scope;
+pub mod tasks;
 pub mod tools;
 pub mod trust;
 pub mod websocket;

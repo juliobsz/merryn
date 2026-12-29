@@ -93,6 +93,11 @@ gpui_kit::assets::icon_assets!(
         Zap,
         ZoomIn,
         ZoomOut,
+        AppWindow,
+        ArrowLeftRight,
+        CodeXml,
+        ListTodo,
+        Users,
     ]
 );
 

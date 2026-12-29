@@ -30,12 +30,15 @@ Several agents work in parallel, each in its own git worktree and branch. Stay i
 - Use theme colors (`cx.theme()`), never hard-coded RGB. Both light and dark themes must look right.
 - A page owns its state. It talks to the core through the shared app state, not through other pages.
 - Empty, loading and error states are part of every page.
+- Only icons listed in `src/assets.rs` are embedded. An icon missing there renders blank, so add it to the list.
 
 ## Shell, pages and app state
 
 - A page is a GPUI view in `crates/workbench-desktop/src/pages/<tool>.rs` with `pub fn build(id: PageId, window: &mut Window, cx: &mut App) -> AnyView`. Point its entry in `PAGES` (`pages/mod.rs`) at that function; most tools already have a `PageId` and a placeholder entry. The sidebar, command palette, page tests and screenshot harness all read `PAGES`. The shell builds a page the first time it is shown and keeps it, so page state survives navigation.
 - Read and change everything through `AppState` (`state.rs`, an entity installed as a global: `AppState::global(cx)`). Observe it (`cx.observe(&state, |_, _, cx| cx.notify())`) to re-render, and call its methods for actions; blocking core work runs on the background executor inside those methods. New core calls go into `state.rs` or a `state/<tool>.rs` submodule, never into a page.
 - `AppState::toast(level, message, cx)` shows a notification; `AppState::navigate(page, cx)` switches pages. Exchanges another page sends you arrive in `state.inbox.items(PageId::…)` (see `state/send_to.rs`); the history context menu fills it.
+- Long-running work (attacks, scans, crawls) starts with `AppState::spawn_task` (`state/tasks.rs`), which lists it on the Tasks page. The worker awaits `TaskHandle::checkpoint()` before each request, selects on `cancelled()` while one is in flight, reports progress and calls `finish`. Get the sender from `AppState::tool_sender()`, not from the engine, so session rules apply to every tool.
+- A testing tool's per-project state lives in `state.tools.<tool>` (`state/tools.rs`). It is reset when the project changes and `load_<tool>` runs after a project opens. Store documents through the engine's `ToolStore`.
 - Reuse `widgets/`: `MessageEditor` (raw/pretty/hex/headers, read-only or editable), `ExchangeTable`, `KvTable`, `empty_state`, `page_header`, `section`, `inline_message`, `method_tag`, `status_tag`. Inputs are gpui-component `InputState`s owned by the page; push state into them only when the state changed on its own (see `HistoryPage::sync`), never on every render, or typing races the re-render.
 - Headless tests live in `src/tests.rs` (`#[gpui_kit::test]`, `TestAppContext`); `test_support::Fixture` builds stored projects with synthetic and realistic exchanges.
 

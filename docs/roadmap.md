@@ -55,3 +55,25 @@ Paths are relative to `crates/workbench-core/src` (core) and `crates/workbench-d
 ### Wave 2 — pages and integration
 
 Each workstream builds its pages on the shell, then end-to-end QA covers the cross-tool flows: proxy → history → replay/fuzzer/scanner → findings → report.
+
+### Wave 3 — the rest of the inventory
+
+Each row is one branch and one PR. Core paths are relative to `crates/workbench-core/src`, desktop paths to `crates/workbench-desktop/src`. A tool's `state/<tool>.rs`, `pages/<tool>.rs` and registry entry already exist as stubs.
+
+| ID | Features | Owns |
+| --- | --- | --- |
+| X-automate | Fuzzer attack runner, the four attack modes, payload generators and processors, extractors, rate control | `tools/fuzz/`, `pages/automate.rs`, `state/automate.rs` |
+| X-active | Active scanner with insertion points, checks, custom active checks, scope limits | `tools/active/`, `state/active_scan.rs`, the active tab of `pages/scanner.rs` |
+| X-discovery | Crawler, content discovery, parameter discovery, target analyzer | `tools/discovery/`, `pages/discovery.rs`, `state/discovery.rs` |
+| X-auth | Authorization testing and matrix, session switcher, session rules, macros, recorded login, sitemap comparison | `tools/authz/`, `pages/authorization.rs`, `state/authorization.rs`, `tool_sender` in `state/tasks.rs`, the comparison view of `pages/sitemap.rs` |
+| X-api | OpenAPI, Postman and WSDL import, endpoint tests, GraphQL analyzer, CSRF and clickjacking PoCs | `tools/{apidoc,graphql,poc}/`, `pages/{api_testing,poc}.rs`, `state/{api_testing,poc}.rs` |
+| X-oast | Callback server for DNS, HTTP and SMTP, unique payload domains, interaction log | `oast/`, `pages/oast.rs`, `state/oast.rs`, an `oast` subcommand of `workbench-server` |
+| X-utilities | Sequencer page and live capture, JWT editing and signing, content-type converter, request minimizer UI | `pages/{sequencer,jwt,converter}.rs`, `state/{sequencer,jwt,converter}.rs`, `tools/{sequencer,minimizer}/` |
+| X-replay | Replay groups, race conditions (last-byte sync, single-packet), WebSocket replay, HTTP/2 editing | `outbound/`, `websocket/replay.rs`, `pages/replay/`, `state/replay.rs` |
+| X-network | Basic and NTLM platform authentication, CA import, WebSocket match & replace | `engine/`, `trust/`, `rules.rs`, `pages/proxy/`, `pages/match_replace.rs` and their state |
+| X-passive | JavaScript endpoints, URLs and secrets; vulnerable library detection in captured traffic | `tools/passive/`, the passive tab of `pages/scanner.rs` |
+| X-dom | DOM XSS, prototype pollution, DOM clobbering and web-message tests in a real browser; rendered response view | `tools/dom/`, `pages/dom_testing.rs`, `state/dom_testing.rs`, the Rendered tab of `widgets/message_editor.rs` |
+| X-server | Browser UI for server mode, sign-in, Docker image | `crates/workbench-server/`, `packaging/docker/` |
+| X-collab | Shared requests and findings between team members in real time | `collab/`, `crates/workbench-server/src/collab.rs`, `pages/collaboration.rs`, `state/collaboration.rs` |
+| X-plugins | Plugin store with a remote catalog and updates, plugin panels | `automation/plugin/`, `pages/plugins.rs`, `state/automation/plugins.rs` |
+| X-layout | Column order, widths and sorting, sidebar arrangement, resizable panels, custom theme files | `shell/`, `widgets/exchange_table.rs`, `pages/settings.rs`, `settings.rs` |

@@ -19,6 +19,7 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
         0
     };
     let listener_count = state.running_listener_count();
+    let task_count = state.active_task_count();
     let theme = cx.theme();
     let (primary, primary_fg, muted_fg, fg) = (
         theme.primary,
@@ -39,6 +40,7 @@ pub(super) fn render(shell: &Shell, _: &mut Window, cx: &mut Context<Shell>) -> 
                 let id = meta.id;
                 let badge = match id {
                     PageId::History if history_count > 0 => Some(history_count.to_string()),
+                    PageId::Tasks if task_count > 0 => Some(task_count.to_string()),
                     PageId::Proxy if listener_count > 1 => {
                         Some(format!("{listener_count} listeners"))
                     }
