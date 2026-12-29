@@ -628,6 +628,17 @@ impl AppState {
         cx.notify();
     }
 
+    /// Selects the exchange `id` at whatever row it is now. Does nothing if
+    /// the history no longer lists it.
+    pub fn select_exchange(&mut self, id: ExchangeId, cx: &mut Context<Self>) {
+        if let Some(row) = self.browse.as_ref().and_then(|b| b.session.row_of(id)) {
+            self.select_row(row, cx);
+        }
+        // The table highlights the row index that was clicked; have the page
+        // move it to the selected exchange even if the selection is unchanged.
+        cx.notify();
+    }
+
     fn load_selection(&mut self, request: DetailRequest, cx: &mut Context<Self>) {
         let Some(browse) = self.browse.as_mut() else {
             return;

@@ -83,10 +83,14 @@ impl HistoryPage {
         });
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
-            cx.subscribe(&table, |this, _, event: &TableEvent, cx| {
+            cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
                 if let TableEvent::SelectRow(row) = event {
                     let row = *row;
-                    this.state.update(cx, |s, cx| s.select_row(row, cx));
+                    let clicked = table.update(cx, |t, _| t.delegate_mut().take_clicked(row));
+                    this.state.update(cx, |s, cx| match clicked {
+                        Some(id) => s.select_exchange(id, cx),
+                        None => s.select_row(row, cx),
+                    });
                 }
             }),
             cx.subscribe(&filter, |this, input, event: &InputEvent, cx| match event {

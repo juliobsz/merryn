@@ -82,6 +82,11 @@ pub struct ExchangeTable {
     columns: Vec<Col>,
     layout: Layout,
     rows: Option<Vec<Arc<ExchangeSummary>>>,
+    /// Row and exchange under the last mouse press, as painted then. Live
+    /// traffic can move rows before the table reports the click or menu.
+    pressed: Option<(usize, ExchangeId)>,
+    /// Row and exchange of a click whose `SelectRow` event is still queued.
+    clicked: Option<(usize, ExchangeId)>,
 }
 
 impl ExchangeTable {
@@ -91,6 +96,8 @@ impl ExchangeTable {
             columns: COLUMNS.to_vec(),
             layout: Layout::default(),
             rows: None,
+            pressed: None,
+            clicked: None,
         }
     }
 
@@ -139,6 +146,8 @@ impl ExchangeTable {
                     columns,
                     layout: Layout::default(),
                     rows: Some(Vec::new()),
+                    pressed: None,
+                    clicked: None,
                 },
                 window,
                 cx,
@@ -175,6 +184,14 @@ impl ExchangeTable {
         } else {
             self.state.read(cx).history_row(row)
         }
+    }
+
+    /// The exchange the user clicked, if a click caused the selection of
+    /// `row`. `None` for keyboard and programmatic selection.
+    pub fn take_clicked(&mut self, row: usize) -> Option<ExchangeId> {
+        self.clicked
+            .take_if(|(clicked, _)| *clicked == row)
+            .map(|(_, id)| id)
     }
 
     /// The table entity for `state`.
@@ -286,6 +303,35 @@ impl TableDelegate for ExchangeTable {
                 .text_right(),
             Col::Notes => Column::new("notes", "Notes").width(px(240.)),
         }
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        // `None` while the row's page loads; pressing it must still replace
+        // the exchange of an earlier press.
+        let painted = self.row(row_ix, cx).map(|summary| (row_ix, summary.id));
+        let press = move |table: &mut TableState<Self>,
+                          _: &MouseDownEvent,
+                          _: &mut Window,
+                          _: &mut Context<TableState<Self>>| {
+            table.delegate_mut().pressed = painted;
+        };
+        div()
+            .id(("row", row_ix))
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
+            .on_mouse_down(MouseButton::Right, cx.listener(press))
+            .on_click(cx.listener(move |table, event: &ClickEvent, _, _| {
+                let delegate = table.delegate_mut();
+                // Rows may have moved and been repainted since the press.
+                let pressed = delegate
+                    .pressed
+                    .filter(|(row, _)| matches!(event, ClickEvent::Mouse(_)) && *row == row_ix);
+                delegate.clicked = pressed.or(painted);
+            }))
     }
 
     fn render_td(
@@ -462,10 +508,13 @@ impl TableDelegate for ExchangeTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let Some(summary) = self.row(row_ix, cx) else {
+        let pressed = self.pressed.filter(|(row, _)| *row == row_ix);
+        let Some(id) = pressed
+            .map(|(_, id)| id)
+            .or_else(|| self.row(row_ix, cx).map(|summary| summary.id))
+        else {
             return menu;
         };
-        let id = summary.id;
         let marked = self.state.read(cx).is_export_marked(id);
         let item = |label: &'static str, action: ExchangeAction, state: &Entity<AppState>| {
             let state = state.clone();

@@ -813,3 +813,178 @@ async fn logger_filters_by_source_independently_of_history(cx: &mut TestAppConte
         5 + DEMO_ROWS
     );
 }
+
+/// Adds a live row above the history without repainting the window.
+fn prepend_live_row(state: &mut AppState) {
+    let mut arrival = state.history_row(0).unwrap().clone();
+    arrival.id = workbench_core::ExchangeId::from_i64(arrival.id.as_i64() + 1);
+    arrival.seq += 1;
+    let browse = state.browse.as_mut().unwrap();
+    let request = browse.session.live_refresh_request(&[]).unwrap();
+    let mut result = {
+        let reader = browse.history_reader.lock().unwrap();
+        request.run(reader.as_ref().unwrap()).unwrap()
+    };
+    result.arrivals = vec![arrival];
+    let (_, outcome) = browse.session.accept_live_refresh(request, Ok(result));
+    assert_eq!(outcome.prepended, 1);
+}
+
+#[gpui_kit::test]
+async fn clicking_a_row_opens_the_exchange_shown_there_when_live_rows_arrive(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let fixture = Fixture::new("click-race", 12);
+    let ui = open_fixture(cx, &fixture, 12 + DEMO_ROWS).await;
+    let page = history_page(&ui, cx);
+    let table = page.read_with(cx, |page, _| page.table.clone());
+
+    // Rows arrive before the press, then between the press and the release.
+    for repaint_while_pressed in [false, true] {
+        render(&ui, cx);
+        let shown = ui.state.read_with(cx, |s, _| s.history_row(2).unwrap().id);
+        let state = ui.state.clone();
+        cx.update_window(ui.window, |_, window, cx| {
+            let position = window.find(("row", 2usize)).bounds().center();
+            if !repaint_while_pressed {
+                state.update(cx, |s, _| prepend_live_row(s));
+            }
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            if repaint_while_pressed {
+                state.update(cx, |s, _| prepend_live_row(s));
+                window.render_frame(cx);
+            }
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        render(&ui, cx);
+        ui.state.read_with(cx, |s, _| {
+            assert_eq!(
+                s.selected_exchange(),
+                Some(shown),
+                "repaint while pressed: {repaint_while_pressed}"
+            );
+            assert_eq!(s.selected_row(), Some(3));
+        });
+        assert_eq!(table.read_with(cx, |t, _| t.selected_row()), Some(3));
+    }
+
+    // Keyboard selection still moves by row after a click.
+    cx.dispatch_keystroke(ui.window, gpui_kit::Keystroke::parse("down").unwrap());
+    cx.run_until_parked();
+    assert_eq!(ui.state.read_with(cx, |s, _| s.selected_row()), Some(4));
+}
+
+#[gpui_kit::test]
+async fn row_menu_acts_on_the_exchange_shown_there_when_live_rows_arrive(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent};
+    let fixture = Fixture::new("menu-race", 12);
+    let ui = open_fixture(cx, &fixture, 12 + DEMO_ROWS).await;
+    history_page(&ui, cx);
+    render(&ui, cx);
+    let shown = ui.state.read_with(cx, |s, _| s.history_row(2).unwrap().id);
+    let state = ui.state.clone();
+    cx.update_window(ui.window, |_, window, cx| {
+        let position = window.find(("row", 2usize)).bounds().center();
+        state.update(cx, |s, _| prepend_live_row(s));
+        let down = MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(&ui, cx);
+    // "Mark for export" is the last item.
+    press(&ui, cx, "up");
+    press(&ui, cx, "enter");
+    let marked = ui.state.read_with(cx, |s, _| {
+        (0..s.history_len())
+            .filter_map(|row| s.history_row(row).map(|r| r.id))
+            .filter(|id| s.is_export_marked(*id))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(marked, [shown]);
+}
+
+#[gpui_kit::test]
+async fn menu_of_a_loading_row_does_not_act_on_an_earlier_press(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent};
+    use workbench_core::browse::{DEFAULT_PAGE_SIZE, DEFAULT_RESIDENT_PAGES};
+    let rows = DEFAULT_PAGE_SIZE * (DEFAULT_RESIDENT_PAGES + 2);
+    let fixture = Fixture::new("menu-loading", rows as u64);
+    let ui = open(cx, Some(StartupProject::Open(fixture.path.clone())));
+    let state = ui.state.clone();
+    cx.wait_for(ui.window, WAIT, move |_, cx| {
+        state.read(cx).history_len() > 2
+    })
+    .await;
+    let page = history_page(&ui, cx);
+    let table = page.read_with(cx, |page, _| page.table.clone());
+    let right_press = |position| {
+        MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input()
+    };
+    render(&ui, cx);
+    cx.update_window(ui.window, |_, window, cx| {
+        let position = window.find(("row", 2usize)).bounds().center();
+        window.dispatch_event(right_press(position), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    press(&ui, cx, "escape");
+
+    // Page down until the first page is evicted.
+    for _ in 0..rows {
+        let (last, loaded) = ui
+            .state
+            .read_with(cx, |s, _| (s.history_len() - 1, s.history_row(2).is_some()));
+        if !loaded {
+            break;
+        }
+        table.update(cx, |t, cx| t.scroll_to_row(last, cx));
+        render(&ui, cx);
+    }
+    table.update(cx, |t, cx| t.scroll_to_row(0, cx));
+    let state = ui.state.clone();
+    cx.update_window(ui.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(state.read(cx).history_row(2).is_none(), "row 2 is loading");
+        let position = window.find(("row", 2usize)).bounds().center();
+        window.dispatch_event(right_press(position), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(&ui, cx);
+    press(&ui, cx, "up");
+    press(&ui, cx, "enter");
+    ui.state.read_with(cx, |s, _| {
+        let id = s.history_row(2).expect("row 2 was read again").id;
+        assert!(!s.is_export_marked(id));
+    });
+}
