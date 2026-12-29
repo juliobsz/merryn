@@ -19,12 +19,19 @@
 //!
 //! Pages talk to the core only through [`crate::state::AppState`].
 
+pub mod api_testing;
 pub mod assistant;
+pub mod authorization;
+pub mod automate;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod automation_shots;
+pub mod collaboration;
 pub mod comparer;
+pub mod converter;
 pub mod dashboard;
 pub mod decoder;
+pub mod discovery;
+pub mod dom_testing;
 pub mod environment;
 pub mod files;
 pub mod findings;
@@ -33,11 +40,13 @@ pub mod intercept;
 pub mod jwt;
 pub mod logger;
 pub mod match_replace;
+pub mod oast;
 pub mod organizer;
 #[path = "../state/scanner.rs"]
 pub(crate) mod passive;
 pub mod placeholder;
 pub mod plugins;
+pub mod poc;
 pub mod projects;
 pub mod proxy;
 pub mod replay;
@@ -48,8 +57,10 @@ pub mod scanner;
 pub mod scope;
 pub mod scripts;
 pub mod search;
+pub mod sequencer;
 pub mod settings;
 pub mod sitemap;
+pub mod tasks;
 pub mod websockets;
 pub mod workflows;
 
@@ -61,6 +72,7 @@ use gpui_kit::{AnyView, App, Window};
 pub enum PageId {
     Dashboard,
     Projects,
+    Tasks,
     Proxy,
     Intercept,
     History,
@@ -76,6 +88,8 @@ pub enum PageId {
     Scanner,
     Discovery,
     Authorization,
+    ApiTesting,
+    DomTesting,
     Findings,
     Reports,
     Decoder,
@@ -83,12 +97,15 @@ pub enum PageId {
     Sequencer,
     Jwt,
     Oast,
+    Poc,
+    Converter,
     Workflows,
     Scripts,
     Plugins,
     Assistant,
     Environment,
     Files,
+    Collaboration,
     Settings,
 }
 
@@ -186,6 +203,14 @@ pub static PAGES: &[PageMeta] = &[
         projects::build
     ),
     page!(
+        Tasks,
+        "Tasks",
+        Overview,
+        ListTodo,
+        "Progress of scans, attacks and crawls",
+        tasks::build
+    ),
+    page!(
         Proxy,
         "Proxy",
         Proxy,
@@ -263,7 +288,7 @@ pub static PAGES: &[PageMeta] = &[
         Testing,
         Zap,
         "Fuzz requests with payloads at marked positions",
-        placeholder::build,
+        automate::build,
         [
             "Sniper, battering ram, pitchfork and cluster bomb",
             "Payload generators and processors",
@@ -316,7 +341,7 @@ pub static PAGES: &[PageMeta] = &[
         Scanning,
         Radar,
         "Crawl, discover content and parameters",
-        placeholder::build,
+        discovery::build,
         [
             "Crawler",
             "Content and parameter discovery",
@@ -329,11 +354,37 @@ pub static PAGES: &[PageMeta] = &[
         Scanning,
         ShieldCheck,
         "Repeat requests as other users to find access-control flaws",
-        placeholder::build,
+        authorization::build,
         [
             "Authorization matrix by role",
             "Session switcher and session rules",
             "Macros"
+        ]
+    ),
+    page!(
+        ApiTesting,
+        "API & GraphQL",
+        Scanning,
+        Braces,
+        "Import API definitions, run GraphQL introspection and test endpoints",
+        api_testing::build,
+        [
+            "OpenAPI, Postman and WSDL import",
+            "GraphQL schema browser",
+            "Endpoint tests"
+        ]
+    ),
+    page!(
+        DomTesting,
+        "DOM Testing",
+        Scanning,
+        AppWindow,
+        "Find client-side flaws in a real browser",
+        dom_testing::build,
+        [
+            "DOM XSS",
+            "Prototype pollution and DOM clobbering",
+            "Web messages"
         ]
     ),
     page!(
@@ -374,7 +425,7 @@ pub static PAGES: &[PageMeta] = &[
         Utilities,
         Dices,
         "Randomness analysis of tokens",
-        placeholder::build,
+        sequencer::build,
         ["Live and manual token capture", "Entropy and FIPS tests"]
     ),
     page!(
@@ -391,8 +442,26 @@ pub static PAGES: &[PageMeta] = &[
         Utilities,
         Satellite,
         "Out-of-band DNS, HTTP and SMTP interactions",
-        placeholder::build,
+        oast::build,
         ["Unique payload domains", "Interaction log"]
+    ),
+    page!(
+        Poc,
+        "PoC Generator",
+        Utilities,
+        CodeXml,
+        "CSRF and clickjacking proof-of-concept pages",
+        poc::build,
+        ["CSRF forms and fetch requests", "Clickjacking overlay"]
+    ),
+    page!(
+        Converter,
+        "Converter",
+        Utilities,
+        ArrowLeftRight,
+        "Convert bodies between JSON, XML and form data",
+        converter::build,
+        ["JSON, XML and form-urlencoded", "Send the result to Replay"]
     ),
     page!(
         Workflows,
@@ -441,6 +510,15 @@ pub static PAGES: &[PageMeta] = &[
         FolderOpen,
         "Wordlists and other files used in tests",
         files::build
+    ),
+    page!(
+        Collaboration,
+        "Collaboration",
+        Workspace,
+        Users,
+        "Share requests and findings with your team",
+        collaboration::build,
+        ["Shared requests and findings", "Live presence"]
     ),
     page!(
         Settings,

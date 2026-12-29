@@ -1,5 +1,5 @@
 //! Embedded SVG icons: the component defaults plus the Lucide icons the
-//! shell uses. Only the icons named here are embedded.
+//! shell uses. The list below supplements the component bundle.
 
 use std::borrow::Cow;
 
@@ -93,6 +93,11 @@ gpui_kit::assets::icon_assets!(
         Zap,
         ZoomIn,
         ZoomOut,
+        AppWindow,
+        ArrowLeftRight,
+        CodeXml,
+        ListTodo,
+        Users,
     ]
 );
 

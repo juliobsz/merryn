@@ -160,6 +160,8 @@ impl Harness {
             "logger",
             "organizer",
             "search",
+            "scanner",
+            "tasks",
         ]
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -183,6 +185,43 @@ impl Harness {
 /// Stages content that makes `page` worth looking at.
 fn prepare_page(h: &mut Harness, page: PageId) {
     match page {
+        PageId::Tasks => {
+            use workbench_core::tasks::{TaskHandle, TaskKind};
+            h.show(page);
+            h.capture("tasks-empty");
+            h.state(|s, cx| {
+                let hold = |done: u64, detail: &'static str| {
+                    move |task: TaskHandle| async move {
+                        task.set_done(done);
+                        task.set_detail(detail);
+                        task.cancelled().await;
+                    }
+                };
+                s.spawn_task(
+                    TaskKind::ContentDiscovery,
+                    "Folders of api.example.test",
+                    None,
+                    |task| async { task.finish(Err("The host closed the connection.".into())) },
+                    cx,
+                );
+                let paused = s.spawn_task(
+                    TaskKind::Crawler,
+                    "Crawl shop.example.test",
+                    None,
+                    hold(48, "https://shop.example.test/products?page=4"),
+                    cx,
+                );
+                s.pause_task(paused, cx);
+                s.spawn_task(
+                    TaskKind::Fuzzer,
+                    "POST /api/login",
+                    Some(1200),
+                    hold(450, "payload 450"),
+                    cx,
+                );
+            });
+            std::thread::sleep(Duration::from_millis(100));
+        }
         PageId::Decoder | PageId::Comparer | PageId::Jwt => {
             use crate::pages::{comparer::ComparerPage, decoder::DecoderPage, jwt::JwtPage};
             h.show(page);
@@ -349,6 +388,39 @@ fn prepare_page(h: &mut Harness, page: PageId) {
             });
             h.settle();
             h.cx.update(|cx| assert!(!results.read(cx).data.store.is_empty()));
+            h.state(|s, cx| {
+                let id = s.history_row(1).unwrap().id;
+                s.run_exchange_action(id, ExchangeAction::SendTo(PageId::Scanner), cx);
+            });
+            h.settle_until(|s| !s.inbox.items(PageId::Scanner).is_empty());
+            h.capture("scanner-sent");
+            h.state(|s, cx| {
+                s.inbox.take(PageId::Scanner);
+                cx.notify();
+            });
+            h.cx.update_window(h.window, |_, window, cx| {
+                scanner.update(cx, |page, cx| {
+                    page.active_tab = 1;
+                    page.active_request.update(cx, |editor, cx| {
+                        editor.set_value(
+                            "GET /search?q=baseline HTTP/1.1\r\nHost: api.example.test\r\n\r\n",
+                            window,
+                            cx,
+                        )
+                    });
+                    page.active_url.update(cx, |input, cx| {
+                        input.set_value("https://api.example.test/search", window, cx)
+                    });
+                    page.active_parameter
+                        .update(cx, |input, cx| input.set_value("q", window, cx));
+                    page.active_payloads.update(cx, |editor, cx| {
+                        editor.set_value("merryn-probe\n'\n<probe>", window, cx)
+                    });
+                });
+            })
+            .unwrap();
+            h.settle();
+            h.capture("scanner-active");
         }
         PageId::Findings => {
             let results = h.cx.update(AppState::results);
