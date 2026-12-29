@@ -667,6 +667,24 @@ fn storage_stall_fails_session_and_releases_port() {
     assert!(!reopened.last_recovery_report().unwrap().recovered_any());
 }
 
+/// The failure flag is visible before its event is queued. A poll in between
+/// must already say why the listener failed.
+#[test]
+fn failed_listener_has_a_reason_before_the_event_arrives() {
+    let dir = TempDir::new("failure-reason");
+    let mut core = WorkbenchCore::new();
+    core.create_project(dir.project()).unwrap();
+    start(&mut core, CaptureConfig::loopback(0));
+    core.poll_capture_events();
+    let engine = core.engine_handle().unwrap();
+    assert!(engine.core.health.record_failure("storage broke"));
+    core.poll_capture_events();
+    assert!(core.listener_state().is_failed());
+    assert_eq!(core.listener_error(), Some("storage broke"));
+    core.stop_capture().unwrap();
+    core.close_project().unwrap();
+}
+
 // --- slow consumers -----------------------------------------------------------
 
 /// Resumes a paused writer when dropped, so a failing assertion cannot leave

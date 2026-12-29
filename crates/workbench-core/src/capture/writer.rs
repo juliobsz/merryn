@@ -121,22 +121,30 @@ impl SessionHealth {
     /// Records the session's first fatal error: closes admission and raises a
     /// `SessionFailed` event. Later errors are ignored.
     pub(crate) fn fail(&self, message: String) {
+        if self.record_failure(&message) {
+            self.events.push(EngineEvent::StorageFailed {
+                project_id: self.project_id.clone(),
+                message,
+            });
+        }
+    }
+
+    /// Makes the first error readable, then raises the failure flags. Returns
+    /// whether this was the first.
+    pub(crate) fn record_failure(&self, message: &str) -> bool {
         {
             let mut first = self
                 .first_error
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if first.is_some() {
-                return;
+                return false;
             }
-            *first = Some(message.clone());
+            *first = Some(message.to_string());
         }
         self.failed.store(true, Ordering::Release);
         self.failed_tx.send_replace(true);
-        self.events.push(EngineEvent::StorageFailed {
-            project_id: self.project_id.clone(),
-            message,
-        });
+        true
     }
 
     /// Resolves to `true` once storage has failed.

@@ -11,7 +11,9 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use workbench_core::websocket::{Direction, Opcode, StoredMessage, WsConnection};
-use workbench_core::{EngineEvent, EngineEventRecv, EngineHandle, ExchangeId, ProjectId};
+use workbench_core::{
+    EngineEvent, EngineEventRecv, EngineEvents, EngineHandle, ExchangeId, ProjectId,
+};
 
 /// Newest messages listed per connection.
 const MESSAGES_SHOWN: usize = 500;
@@ -35,6 +37,25 @@ fn payload_text(payload: &[u8]) -> String {
 
 fn one_line(payload: &[u8]) -> String {
     payload_text(&payload[..payload.len().min(400)]).replace(['\n', '\r'], " ")
+}
+
+#[cfg(not(test))]
+async fn next_event(events: &mut EngineEvents, _: &AsyncApp) -> EngineEventRecv {
+    events.recv().await
+}
+
+/// Under the single-threaded test scheduler, engine threads may not wake a
+/// scheduler task, so test builds poll on GPUI timers.
+#[cfg(test)]
+async fn next_event(events: &mut EngineEvents, cx: &AsyncApp) -> EngineEventRecv {
+    loop {
+        if let Some(event) = events.try_recv() {
+            return event;
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
 }
 
 #[derive(Default)]
@@ -126,7 +147,7 @@ impl WebSocketsPage {
         let mut events = engine.subscribe();
         self._event_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                match events.recv().await {
+                match next_event(&mut events, cx).await {
                     EngineEventRecv::Event(
                         EngineEvent::WebSocketConnected { .. }
                         | EngineEvent::WebSocketMessage { .. }
